@@ -127,6 +127,11 @@ fn a_computed_discrete_input_still_requires_its_tick_refresh() {
     );
 }
 
+/// A discrete value one unconditional owner defines by a constant is read as
+/// that constant (this fork's "a discrete value defined by a constant is read
+/// as that constant"), so `child.enabled = true` leaves no clock-partition
+/// intermediate to seed: the tick reads the literal itself, and the scalar
+/// event profile, the C export and a session all admit it.
 #[test]
 fn nested_sampled_input_accepts_its_seeded_literal_binding() {
     let compiled = nested_input_source(
@@ -135,33 +140,20 @@ fn nested_sampled_input_accepts_its_seeded_literal_binding() {
             .replace("sample(0.02, 0.02)", "sample(0, 0.02)"),
     );
     let problem = rumoca_phase_solve::lower_solve_problem(&compiled.dae).unwrap();
-    assert_eq!(
-        problem.discrete.clock_partition_intermediate_targets.len(),
-        1
+    assert!(
+        problem
+            .discrete
+            .clock_partition_intermediate_targets
+            .is_empty()
     );
-    let rumoca_ir_solve::ScalarSlot::P { index, .. } =
-        problem.discrete.clock_partition_intermediate_targets[0]
-    else {
-        panic!("expected a parameter-backed clock intermediate");
-    };
-    assert_eq!(
-        problem.seeded_clock_literals().unwrap(),
-        Some(vec![rumoca_ir_solve::SeededClockLiteral {
-            target: index,
-            value: 1.0
-        }])
-    );
-    let mut shared = problem.clone();
-    shared.events.delays.value_parameter_indices.push(index);
-    assert_eq!(shared.seeded_clock_literals().unwrap(), None);
-    // Generic profile consumers do not necessarily seed their storage before
-    // the first event (which may include a sample at the start time).
-    assert!(rumoca_ir_solve::fmi::scalar_event_profile(&problem).is_err());
+    assert_eq!(problem.seeded_clock_literals().unwrap(), Some(Vec::new()));
+    rumoca_ir_solve::fmi::scalar_event_profile(&problem)
+        .expect("the scalar target admits the tick");
     rumoca_sim::lower_fmi_c_export_component(&compiled.dae)
         .unwrap()
         .into_codegen_view()
         .try_c()
-        .expect("the same unconditional initialization literal satisfies the clock read");
+        .expect("the literal satisfies the clock read");
 
     let mut session = rumoca_sim::SimulationSession::new(
         &compiled.dae,

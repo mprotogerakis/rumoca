@@ -112,24 +112,19 @@ end ClockFixture;
     let result = compiled("ClockFixture", source);
     let problem = rumoca_phase_solve::lower_solve_problem(&result.dae).unwrap();
     let literals = problem.seeded_clock_literals().unwrap().unwrap();
-    assert_eq!(
-        literals.len(),
-        1,
-        "the fixture must exercise the shared clock proof"
-    );
-    let body = format!(
-        r#"
+    // (fork: `ticker.enabled` is read as the constant it is bound to, so no
+    // clock-partition intermediate is left to seed; the tick still counts)
+    assert_eq!(literals.len(), 0, "the binding is read as its constant");
+    let body = r#"
     let total = slot(P_SLOTS, "ticker.total").unwrap();
     sim.initialize().unwrap();
     assert_eq!(sim.p()[total], 2.0);
-    sim.p_mut()[{}] = 0.0;
     sim.do_step_to(0.02).unwrap();
     assert_eq!(sim.p()[total], 3.0);
     sim.do_step_to(0.04).unwrap();
     assert_eq!(sim.p()[total], 4.0);
-    "#,
-        literals[0].target
-    );
+    "#
+    .to_string();
     run_body_from(&result, "ClockFixture", 0.0, &body);
 }
 
