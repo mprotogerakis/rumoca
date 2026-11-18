@@ -222,43 +222,47 @@ fn lower_guesses<'formal>(
             }
         }
     }
-    seeds
+    // A guess only seeds a trial value: a definition its program cannot be
+    // lowered for leaves its target at its start value.
+    let mut guesses = Vec::new();
+    for seed in seeds
         .iter()
         .filter(|seed| needed.contains(&seed.target.index()))
-        .map(|seed| {
-            let (value_type, domain) = match seed.domain {
-                None => (
-                    view.variable(seed.target.into())
+    {
+        let (value_type, domain) = match seed.domain {
+            None => (
+                view.variable(seed.target.into())
+                    .ok_or(solve::SolveProgramConstructionError::WireMismatch)?
+                    .value_type_id(),
+                None,
+            ),
+            Some(id) => (
+                view.expression(seed.value)
+                    .ok_or(solve::SolveProgramConstructionError::WireMismatch)?
+                    .value_type_id(),
+                Some(ResidualBodyDomain {
+                    id,
+                    domain: view
+                        .domain(id)
                         .ok_or(solve::SolveProgramConstructionError::WireMismatch)?
-                        .value_type_id(),
-                    None,
-                ),
-                Some(id) => (
-                    view.expression(seed.value)
-                        .ok_or(solve::SolveProgramConstructionError::WireMismatch)?
-                        .value_type_id(),
-                    Some(ResidualBodyDomain {
-                        id,
-                        domain: view
-                            .domain(id)
-                            .ok_or(solve::SolveProgramConstructionError::WireMismatch)?
-                            .structured()
-                            .clone(),
-                    }),
-                ),
-            };
-            let body = FormalExpressionBody {
-                value: seed.value,
-                value_type,
-            };
-            let at = span(seed.value)?;
-            let program = registry.formal_expressions(view, vec![body], domain, homotopy, at)?;
-            Ok(FormalCausalGuess {
+                        .structured()
+                        .clone(),
+                }),
+            ),
+        };
+        let body = FormalExpressionBody {
+            value: seed.value,
+            value_type,
+        };
+        let at = span(seed.value)?;
+        if let Ok(program) = registry.formal_expressions(view, vec![body], domain, homotopy, at) {
+            guesses.push(FormalCausalGuess {
                 target: seed.target,
                 program,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    Ok(guesses)
 }
 
 fn owner_bodies<'formal>(
