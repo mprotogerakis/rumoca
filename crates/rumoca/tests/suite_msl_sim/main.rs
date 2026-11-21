@@ -7,6 +7,7 @@ mod fourbar_connect_order;
 mod if97_boiling_curve_fields;
 mod linearization_msl;
 mod mixing_loop_event_read;
+mod moist_air_examples;
 mod move_supplied_derivative;
 mod msl_sim_regression;
 mod post_commit_projection;
