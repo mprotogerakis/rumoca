@@ -89,7 +89,11 @@
 //! confident as that parameter's binding. This planner follows it, so the states
 //! left at their starts are the most confident ones any assignment could leave
 //! (`solving_priority`, with the argument on `match_component`); the rows are
-//! `suite_core::initial_start_priority`.
+//! `suite_core::initial_start_priority`. One thing comes before confidence: a
+//! state an initial `der(s) = …` is about gives up its start first, since that
+//! equation fixes `s`'s steady state, not the state of whatever `s`'s dynamics
+//! read (a steady-state `FirstOrder` reading a controller's integrator solves
+//! its own output, pinned by `a_steady_state_row_determines_its_own_state`).
 //!
 //! Where two starts are equally confident the model still states nothing, and
 //! the planner takes the first augmenting assignment in solver-slot order: for
@@ -156,6 +160,8 @@ pub(super) struct InitializationUnknownSpace<'a, 'dae> {
     /// How confident each state scalar's start is as a guess, keyed by Y-slot
     /// index (MLS §8.6.2); a state whose declaration gives no start has no entry.
     state_start_confidence: HashMap<usize, rumoca_core::StartConfidence>,
+    /// Y-slot indices of the states an initial equation `der(s) = …` is about.
+    derivative_stated: BTreeSet<usize>,
     given_state_indices: BTreeSet<usize>,
     /// The declared `nominal` of each `fixed = false` parameter scalar the
     /// projection solves, keyed by P-slot index (MLS §4.8.1).
@@ -193,6 +199,7 @@ pub(super) fn initialization_unknown_space<'a, 'dae>(
         view,
         ownership,
         derivatives,
+        derivative_stated: derivative_stated_states(view, &states, derivatives),
         states,
         state_start_confidence,
         given_state_indices: given_state_indices.iter().copied().collect(),
@@ -337,6 +344,74 @@ fn state_initial_slots(
     Ok((slots, confidence))
 }
 
+/// The states an initial equation states the derivative of, `der(s) = …` or
+/// `… = der(s)`: MSL's `initType = SteadyState` writes `der(y) = 0`. Such an
+/// equation fixes `s`'s steady state, not the state of whatever `s`'s dynamics
+/// read, so `s` is the first a short component's rows determine.
+///
+/// Where a state selection replaced the declared states by its generated
+/// coordinates, `der(s)` is `s`'s formal derivative, an algebraic the
+/// coordinates' derivative row equates an element's derivative to; the
+/// equation states that element.
+fn derivative_stated_states<'dae>(
+    view: dae::DaeView<'dae>,
+    states: &HashMap<(u32, usize), usize>,
+    derivatives: &ContinuousRowIndex<'dae>,
+) -> BTreeSet<usize> {
+    let operation = |expression| view.expression(expression).map(|node| node.operation());
+    let sides = |expression| match operation(expression) {
+        Some(dae::ExpressionOperation::Binary {
+            operator: dae::BinaryOperator::Subtract | dae::BinaryOperator::ElementwiseSubtract,
+            lhs,
+            rhs,
+        }) => Some([lhs, rhs]),
+        _ => None,
+    };
+    // The scalar algebraic each state element's derivative row equates its
+    // derivative to: `der(x) = {a, b}` gives `a` to x[1] and `b` to x[2].
+    let mut formal: HashMap<u32, Vec<usize>> = HashMap::new();
+    for source in derivatives.derivative_sources() {
+        let Some(&slot) = states.get(&(source.state.index(), source.state_scalar)) else {
+            continue;
+        };
+        for side in sides(source.expression).into_iter().flatten() {
+            let element = match operation(side) {
+                Some(dae::ExpressionOperation::Array(elements)) => {
+                    elements.iter().nth(source.expression_scalar)
+                }
+                _ => Some(side),
+            };
+            if let Some(dae::ExpressionOperation::Coordinate(dae::CoordinateView::Algebraic(a))) =
+                element.and_then(operation)
+            {
+                formal.entry(a.index()).or_default().push(slot);
+            }
+        }
+    }
+    let mut stated = BTreeSet::new();
+    for owner in view.initialization_owners() {
+        let dae::InitializationOwnerView::Residual { equation, .. } = owner else {
+            continue;
+        };
+        for side in sides(equation.residual()).into_iter().flatten() {
+            match operation(side) {
+                Some(dae::ExpressionOperation::Coordinate(dae::CoordinateView::Derivative(
+                    state,
+                ))) => {
+                    for scalar in 0..scalar_count(view, equation.residual()) {
+                        stated.extend(states.get(&(state.index(), scalar)));
+                    }
+                }
+                Some(dae::ExpressionOperation::Coordinate(dae::CoordinateView::Algebraic(a))) => {
+                    stated.extend(formal.get(&a.index()).into_iter().flatten());
+                }
+                _ => {}
+            }
+        }
+    }
+    stated
+}
+
 /// Where one initialization row's coordinate incidence is read from.
 ///
 /// The three forms differ in what the walk may start from, not in what it proves.
@@ -420,8 +495,12 @@ pub(super) fn plan_initialization_projection<'dae>(
     }
     let mut blocks = Vec::new();
     for component in connected_components(&incidence) {
-        let matched =
-            match_component(&component, &space.state_start_confidence).unwrap_or_default();
+        let matched = match_component(
+            &component,
+            &space.state_start_confidence,
+            &space.derivative_stated,
+        )
+        .unwrap_or_default();
         record_component_roles(&component, &matched, &mut row_roles);
         if matched.is_empty() {
             continue;
@@ -966,6 +1045,7 @@ impl<'dae> InitialIncidence<'dae> {
 fn match_component(
     component: &ProjectionComponent,
     state_start_confidence: &HashMap<usize, rumoca_core::StartConfidence>,
+    derivative_stated: &BTreeSet<usize>,
 ) -> Option<Vec<(usize, InitialUnknown)>> {
     let row_count = component.rows.len();
     let unknown_count = component.unknowns.len();
@@ -1011,7 +1091,11 @@ fn match_component(
     if matching.row_of_unknown.iter().any(Option::is_none) {
         let mut by_priority = slot_order;
         by_priority.sort_by_key(|&position| {
-            solving_priority(component.unknowns[position], state_start_confidence)
+            solving_priority(
+                component.unknowns[position],
+                state_start_confidence,
+                derivative_stated,
+            )
         });
         matching = matched_in(&by_priority)?;
     }
@@ -1035,7 +1119,9 @@ fn match_component(
 /// most worth keeping, after the non-normative MLS §8.6.2: a state whose
 /// declaration gives no start at all, then a start that only the type gives,
 /// then the starts set on a level, from the highest confidence number down to
-/// the lowest. States of equal confidence keep their slot order.
+/// the lowest. States of equal confidence keep their slot order. Before all of
+/// them comes a state an initial `der(s) = …` is about: that equation fixes `s`'s
+/// steady state, so `s` is what its row determines, whatever its start.
 ///
 /// This is least confident first, which is the order the greedy argument on
 /// [`match_component`] needs: an unknown claims its row before every unknown
@@ -1043,16 +1129,26 @@ fn match_component(
 fn solving_priority(
     unknown: InitialUnknown,
     state_start_confidence: &HashMap<usize, rumoca_core::StartConfidence>,
+    derivative_stated: &BTreeSet<usize>,
 ) -> (
+    bool,
     bool,
     Option<Reverse<rumoca_core::StartConfidence>>,
     InitialUnknown,
 ) {
-    let confidence = match unknown {
-        InitialUnknown::Parameter(_) => None,
-        InitialUnknown::State(slot) => state_start_confidence.get(&slot).copied().map(Reverse),
+    let (derivative_stated, confidence) = match unknown {
+        InitialUnknown::Parameter(_) => (false, None),
+        InitialUnknown::State(slot) => (
+            derivative_stated.contains(&slot),
+            state_start_confidence.get(&slot).copied().map(Reverse),
+        ),
     };
-    (!unknown.is_parameter(), confidence, unknown)
+    (
+        !unknown.is_parameter(),
+        !derivative_stated,
+        confidence,
+        unknown,
+    )
 }
 
 /// A partial assignment of component rows to the unknowns they determine.
