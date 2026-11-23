@@ -53,7 +53,7 @@ use rumoca_compile::source_roots::{
     PackageLayoutError, canonical_path_key, parse_source_root_with_cache,
     render_source_root_status_message, resolve_source_root_cache_dir, source_root_source_set_key,
 };
-use rumoca_core::DiagnosticSeverity;
+use rumoca_core::{Diagnostic, DiagnosticSeverity};
 use rumoca_phase_resolve::ResolvedTree;
 use rumoca_sim::{lower_solve_package, lower_solve_problem};
 
@@ -79,6 +79,9 @@ pub struct CompilationResult {
     pub flat: FlatModel,
     /// The resolved tree (intermediate, before instantiation and typechecking).
     pub resolved: ResolvedTree,
+    /// The warnings the compile reported (printed too): for a caller that shows them where the
+    /// code is, by their labels' spans.
+    pub warnings: Vec<Diagnostic>,
     /// Cached solve-template renderer (scalarized DAE + lowered solve
     /// problem, as typed template values). Building it dominates target
     /// generation on large models and a multi-file target renders several
@@ -184,6 +187,7 @@ impl CompilationResult {
             balance_detail,
             flat,
             resolved,
+            warnings: Vec::new(),
             solve_template_renderer: std::sync::OnceLock::new(),
             solve_template_renderer_without_dae: std::sync::OnceLock::new(),
         }
@@ -572,13 +576,13 @@ impl Compiler {
 
         let strict_inputs = self.strict_source_inputs(source, file_name, model_name);
         if let Some(inputs) = &strict_inputs
-            && let Some(compilation) = self.replay_strict_sources(
+            && let Some((compilation, warnings)) = self.replay_strict_sources(
                 inputs,
                 model_name,
                 Session::compile_from_source_selection,
             )
         {
-            return Ok(self.finish_compilation(compilation));
+            return Ok(self.finish_compilation(compilation, warnings));
         }
 
         let mut session = Session::new(self.session_config());
@@ -612,11 +616,15 @@ impl Compiler {
             file_name,
             model_name,
         );
-        report_compile_warnings(&mut session, model_name);
-        Ok(self.finish_compilation(compilation))
+        let warnings = report_compile_warnings(&mut session, model_name);
+        Ok(self.finish_compilation(compilation, warnings))
     }
 
-    fn finish_compilation(&self, compilation: StrictCompilation) -> CompilationResult {
+    fn finish_compilation(
+        &self,
+        compilation: StrictCompilation,
+        warnings: Vec<Diagnostic>,
+    ) -> CompilationResult {
         let (result, resolved) = compilation.into_parts();
         if self.verbose {
             eprintln!("[rumoca] Compilation complete.");
@@ -631,7 +639,10 @@ impl Compiler {
             eprintln!("[rumoca]   Balance: {}", result.balance_detail.balance());
         }
 
-        CompilationResult::new(result.dae, result.balance_detail, result.flat, resolved)
+        let mut compiled =
+            CompilationResult::new(result.dae, result.balance_detail, result.flat, resolved);
+        compiled.warnings = warnings;
+        compiled
     }
 
     /// Compile Modelica source code discretized at `period` seconds for code run once a period
@@ -655,12 +666,10 @@ impl Compiler {
         } = rumoca_phase_dae::to_dae_with_evidence(&flat, source_map)
             .map_err(|e| CompilerError::FlattenError(format!("the model discretized: {e}")))?
             .into_parts();
-        Ok(CompilationResult::new(
-            Arc::new(dae),
-            balance_detail,
-            flat,
-            compiled.resolved,
-        ))
+        let mut discretized =
+            CompilationResult::new(Arc::new(dae), balance_detail, flat, compiled.resolved);
+        discretized.warnings = compiled.warnings;
+        Ok(discretized)
     }
 
     /// Parse Modelica source code into its syntax tree (SPEC_0007 Stage 1).
@@ -749,7 +758,7 @@ impl Compiler {
 
         let strict_inputs = self.strict_source_inputs(source, file_name, model_name);
         if let Some(inputs) = &strict_inputs
-            && let Some(result) = self.replay_strict_sources(
+            && let Some((result, _warnings)) = self.replay_strict_sources(
                 inputs,
                 model_name,
                 Session::compile_dae_from_source_selection,
@@ -861,7 +870,7 @@ fn strict_failure_error(
     }
 }
 
-/// Print every warning-severity diagnostic the compiled model carries.
+/// Print every warning-severity diagnostic the compiled model carries, and return them.
 ///
 /// A compile that succeeds still has things the language requires a tool to
 /// say: MLS 3.7 §12.3 deprecates an external function that declares no
@@ -878,14 +887,16 @@ fn strict_failure_error(
 /// come from the successful strict full or DAE compilation. The strict Flat
 /// compile only retains the resolved input, so reporting can request later
 /// stages there.
-fn report_compile_warnings(session: &mut Session, model_name: &str) {
+fn report_compile_warnings(session: &mut Session, model_name: &str) -> Vec<Diagnostic> {
     let diagnostics = session.semantic_diagnostics_query(model_name, SemanticDiagnosticsMode::Save);
     let source_map = diagnostics.source_map;
-    for diagnostic in diagnostics
+    let warnings: Vec<Diagnostic> = diagnostics
         .diagnostics
         .iter()
         .filter(|diagnostic| matches!(diagnostic.severity, DiagnosticSeverity::Warning))
-    {
+        .cloned()
+        .collect();
+    for diagnostic in &warnings {
         let code = diagnostic.code.as_deref().unwrap_or("warning");
         match source_map
             .as_ref()
@@ -906,6 +917,7 @@ fn report_compile_warnings(session: &mut Session, model_name: &str) {
             None => eprintln!("[rumoca] warning[{code}]: {}", diagnostic.message),
         }
     }
+    warnings
 }
 
 #[cfg(test)]
@@ -1421,6 +1433,31 @@ mod tests {
         assert_eq!(compile(by_value, true), (1, 0));
         let by_derivative = "der(a) = -q;\n  else\n    a = q - 1;";
         assert_eq!(compile(by_derivative, true), (0, 1));
+    }
+
+    /// A compile that succeeds hands its warnings to the caller too, with the labels that place
+    /// them: an editor shows them where the code is, not only on standard error.
+    #[test]
+    fn a_compile_returns_its_warnings() {
+        let source = "model GuardKinds\n  parameter Boolean useB = true;\n  \
+                      Real x(start = 1, fixed = true);\n  Real b;\n  Real z;\nequation\n  \
+                      der(x) = -x;\n  b = 2 * x;\n  z = if useB then x else b;\nend GuardKinds;\n";
+        let compiled = Compiler::new()
+            .model("GuardKinds")
+            .compile_str(source, "GuardKinds.mo")
+            .expect("compiles");
+        let wd001: Vec<_> = compiled
+            .warnings
+            .iter()
+            .filter(|w| w.code.as_deref() == Some("WD001"))
+            .collect();
+        assert_eq!(wd001.len(), 1, "{:?}", compiled.warnings);
+        let label = wd001[0].labels.first().expect("a label");
+        assert!(
+            source[label.span.start.0..label.span.end.0].contains("useB"),
+            "{:?}",
+            &source[label.span.start.0..label.span.end.0]
+        );
     }
 
     /// SPEC_0040 DAE-C22: a call argument a declared output dimension of the

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use rumoca_compile::compile::Session;
 use rumoca_compile::parsing::collect_compile_unit_source_files;
 use rumoca_compile::source_roots::{StrictSourceCache, StrictSourceSelection};
+use rumoca_core::Diagnostic;
 
 use crate::error::CompilerError;
 
@@ -63,7 +64,7 @@ impl Compiler {
         inputs: &StrictSourceInputs,
         model_name: &str,
         compile: impl FnOnce(&mut Session, &str, StrictSourceSelection) -> Option<T>,
-    ) -> Option<T> {
+    ) -> Option<(T, Vec<Diagnostic>)> {
         let mut session = Session::new(self.session_config());
         let selection = inputs.cache.restore(&mut session, &inputs.local).ok()?;
         let file_count = selection.file_count();
@@ -71,8 +72,8 @@ impl Compiler {
         self.log_verbose(format!(
             "[rumoca] Reused strict source closure: {file_count} files"
         ));
-        report_compile_warnings(&mut session, model_name);
-        Some(result)
+        let warnings = report_compile_warnings(&mut session, model_name);
+        Some((result, warnings))
     }
 
     pub(super) fn publish_strict_sources(
