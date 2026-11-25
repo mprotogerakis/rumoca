@@ -18,6 +18,24 @@ type TerminateSplit = (
     Vec<Vec<ast::EquationBlock>>,
 );
 
+/// `initial()`, spelled where `call` (a terminate) stands.
+pub(super) fn initial_call(call: &ast::Equation) -> Option<ast::Expression> {
+    let ast::Equation::FunctionCall { comp, span, .. } = call else {
+        return None;
+    };
+    let mut initial = comp.clone();
+    let part = initial.parts.first_mut()?;
+    part.ident.text = Arc::from("initial");
+    part.def_id = None;
+    initial.qualified_display_name = None;
+    Some(ast::Expression::FunctionCall {
+        comp: initial,
+        args: Vec::new(),
+        is_partial_application: false,
+        span: *span,
+    })
+}
+
 fn has_branch_terminate(equations: &[ast::Equation]) -> bool {
     equations.iter().any(|equation| match equation {
         ast::Equation::If {
