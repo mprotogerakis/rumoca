@@ -106,3 +106,47 @@ end NoInner;";
         "the refusal names the partial class: {error:#}"
     );
 }
+
+/// `redeclare function extends viscosity` in a library's concrete fluid, called
+/// through the outer component: the constants of `oil.viscosity` were collected
+/// by following its extends, and the short form's base, looked up from the
+/// replacing function's own scope, is that function itself. The collection
+/// recursed without end: a stack overflow stopped every circuit of the library.
+#[test]
+fn a_function_extends_of_its_own_name_through_an_outer_is_followed_once() {
+    let source = "
+package Lib
+  package Fluids
+    package BaseClasses
+      partial model PartialFluid
+        constant Real T0 = 273.15;
+        replaceable function viscosity
+          input Real p;
+          output Real eta;
+        end viscosity;
+      end PartialFluid;
+    end BaseClasses;
+    model Oil
+      extends Lib.Fluids.BaseClasses.PartialFluid;
+      constant Real p0 = 101325;
+      redeclare final function extends viscosity
+      algorithm
+        eta := 0.036 + 1e-9*(p - p0);
+      end viscosity;
+    end Oil;
+  end Fluids;
+  model Restriction
+    outer Lib.Fluids.BaseClasses.PartialFluid oil;
+    parameter Real p = 101325;
+    Real e = oil.viscosity(p)*time;
+  end Restriction;
+  partial model Circuit
+    inner replaceable Lib.Fluids.Oil oil;
+  end Circuit;
+  model Example
+    extends Lib.Circuit;
+    Lib.Restriction r;
+  end Example;
+end Lib;";
+    assert!((last(source, "Lib.Example", "r.e") - 0.036).abs() < 1e-12);
+}
