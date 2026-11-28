@@ -934,6 +934,12 @@ fn check_partial_class_instantiation_restriction(
     if class.partial || comp.is_replaceable {
         return;
     }
+    // (MLS §5.4: an outer declaration creates no object of its own, it refers to
+    // the inner one, whose class is to be concrete; a library declares the outer
+    // with the partial base all its inner classes extend, `outer PartialFluid oil`)
+    if comp.outer && !comp.inner {
+        return;
+    }
     let Some(tc) = type_class else {
         return;
     };
