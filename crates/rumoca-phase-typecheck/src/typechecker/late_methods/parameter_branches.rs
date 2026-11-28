@@ -28,21 +28,37 @@ impl TypeChecker {
         &self,
         cond_blocks: &[rumoca_ir_ast::EquationBlock],
     ) -> Option<usize> {
+        self.select_parameter_branch(cond_blocks.iter().map(|block| &block.cond))
+    }
+
+    /// The same selection for the branches of an if-statement. An algorithm
+    /// keeps all its branches (MLS §8.3.4 reduces if-equations only), so the
+    /// answer says which of them this instance can reach, not which exist.
+    pub(crate) fn select_parameter_if_statement_branch(
+        &self,
+        cond_blocks: &[rumoca_ir_ast::StatementBlock],
+    ) -> Option<usize> {
+        self.select_parameter_branch(cond_blocks.iter().map(|block| &block.cond))
+    }
+
+    fn select_parameter_branch<'a>(
+        &self,
+        conditions: impl Iterator<Item = &'a Expression>,
+    ) -> Option<usize> {
         let scope = self.current_instance_scope.as_ref()?.to_flat_string();
-        for (index, block) in cond_blocks.iter().enumerate() {
-            if !self.condition_is_translation_time(&block.cond) {
+        let mut count = 0;
+        for condition in conditions {
+            if !self.condition_is_translation_time(condition) {
                 return None;
             }
-            let selected = rumoca_eval_ast::eval::eval_boolean_with_scope(
-                &block.cond,
-                &self.eval_ctx,
-                &scope,
-            )?;
+            let selected =
+                rumoca_eval_ast::eval::eval_boolean_with_scope(condition, &self.eval_ctx, &scope)?;
             if selected {
-                return Some(index);
+                return Some(count);
             }
+            count += 1;
         }
-        Some(cond_blocks.len())
+        Some(count)
     }
 
     /// MLS §3.8: an if-equation is resolved at translation time only when its

@@ -77,6 +77,23 @@ pub(crate) trait TypeCheckTraversalCallbacks {
     ) -> Option<usize> {
         None
     }
+
+    /// Which branch of an if-statement the parameters select in this
+    /// instance, as [`Self::select_if_equation_branch`] answers; `None` when
+    /// the conditions are not translation-time evaluable.
+    fn select_if_statement_branch(
+        &mut self,
+        _cond_blocks: &[ast::StatementBlock],
+        _type_table: &TypeTable,
+    ) -> Option<usize> {
+        None
+    }
+
+    /// Enter what an if-statement holds but this instance never evaluates.
+    fn enter_unreached_branch(&mut self) {}
+
+    /// Leave it again.
+    fn leave_unreached_branch(&mut self) {}
 }
 
 struct TypeCheckTraversal<'a, C> {
@@ -129,6 +146,20 @@ impl<C: TypeCheckTraversalCallbacks> TypeCheckTraversal<'_, C> {
                 None => ControlFlow::Continue(()),
             },
         }
+    }
+
+    fn visit_unreached(
+        &mut self,
+        unreached: bool,
+        visit: impl FnOnce(&mut Self) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        if !unreached {
+            return visit(self);
+        }
+        self.callbacks.enter_unreached_branch();
+        let result = visit(self);
+        self.callbacks.leave_unreached_branch();
+        result
     }
 
     fn visit_array_comprehension_body(
@@ -224,6 +255,35 @@ impl<C: TypeCheckTraversalCallbacks> Visitor for TypeCheckTraversal<'_, C> {
         let result = self.visit_each(equations, Self::visit_equation);
         self.callbacks.pop_iterators(pushed);
         result
+    }
+
+    /// An if-statement keeps all its branches, so all are checked. The ones the
+    /// parameters rule out in this instance (the bodies beside the selected
+    /// one, the conditions after it) are walked as unreached: what is never
+    /// evaluated cannot index out of its bounds (`if n > 0 then x[1] := ..`
+    /// in a block whose `n` is 0).
+    fn visit_if_statement(
+        &mut self,
+        cond_blocks: &[ast::StatementBlock],
+        else_block: Option<&[Statement]>,
+    ) -> ControlFlow<()> {
+        let selected = self
+            .callbacks
+            .select_if_statement_branch(cond_blocks, self.type_table);
+        let after = |index: usize| selected.is_some_and(|selected| index > selected);
+        let beside = |index: usize| selected.is_some_and(|selected| index != selected);
+        for (index, block) in cond_blocks.iter().enumerate() {
+            self.visit_unreached(after(index), |this| this.visit_expression(&block.cond))?;
+            self.visit_unreached(beside(index), |this| {
+                this.visit_each(&block.stmts, Self::visit_statement)
+            })?;
+        }
+        match else_block {
+            Some(statements) => self.visit_unreached(beside(cond_blocks.len()), |this| {
+                this.visit_each(statements, Self::visit_statement)
+            }),
+            None => ControlFlow::Continue(()),
+        }
     }
 
     fn visit_for_statement(
