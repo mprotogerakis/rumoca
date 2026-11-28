@@ -11,7 +11,8 @@ use crate::package_layout::{
     collect_source_root_source_files, validate_source_root_package_layout,
 };
 use crate::parsed_artifact_cache::{
-    parse_file_with_precomputed_hash_status, resolve_parsed_artifact_cache_dir_from_root,
+    parse_file_with_artifact_cache, parse_file_with_precomputed_hash_status,
+    resolve_parsed_artifact_cache_dir_from_root,
 };
 
 const SOURCE_ROOT_CACHE_SCHEMA_VERSION: u32 = 1;
@@ -26,6 +27,9 @@ pub enum SourceRootCacheStatus {
 #[derive(Debug, Clone)]
 pub struct ParsedSourceRoot {
     pub documents: Vec<(String, StoredDefinition)>,
+    /// The root's files that did not parse and so have no document (only a
+    /// lenient parse returns with any: [`parse_source_root_lenient_with_cache`]).
+    pub unparsed_files: Vec<PathBuf>,
     pub file_count: usize,
     pub cache_status: SourceRootCacheStatus,
     pub cache_key: String,
@@ -404,12 +408,25 @@ fn load_source_root_documents_from_artifact_cache(
     files: &[HashedSourceRootFile],
     cache_dir: Option<&Path>,
 ) -> Result<(Vec<(String, StoredDefinition)>, bool)> {
-    let docs = files
+    let parsed: Vec<_> = files
         .par_iter()
         .map(|file| {
             parse_file_with_precomputed_hash_status(&file.path, &file.source_hash, cache_dir)
         })
-        .collect::<Result<Vec<_>>>()?;
+        .collect();
+    // A file that does not parse leaves the root without its document; a root
+    // of which nothing parses (a single file) fails with its first error.
+    let mut docs = Vec::with_capacity(parsed.len());
+    let mut first_error = None;
+    for result in parsed {
+        match result {
+            Ok(doc) => docs.push(doc),
+            Err(error) => first_error = first_error.or(Some(error)),
+        }
+    }
+    if let (true, Some(error)) = (docs.is_empty(), first_error) {
+        return Err(error);
+    }
     let all_hits = docs.iter().all(|(_, _, status)| {
         *status == crate::parsed_artifact_cache::ParsedArtifactCacheStatus::Hit
     });
@@ -537,7 +554,43 @@ fn write_source_root_bundle(
     Ok(())
 }
 
+/// The files of a root that have no document among `docs`: they did not parse
+/// (the root's bundle holds what parsed).
+fn unparsed_source_root_files(
+    files: &[PathBuf],
+    docs: &[(String, StoredDefinition)],
+) -> Vec<PathBuf> {
+    if docs.len() == files.len() {
+        return Vec::new();
+    }
+    let parsed: std::collections::HashSet<&str> =
+        docs.iter().map(|(uri, _)| uri.as_str()).collect();
+    files
+        .iter()
+        .filter(|file| !parsed.contains(file.to_string_lossy().as_ref()))
+        .cloned()
+        .collect()
+}
+
+/// Parse a source root; a file of it that does not parse refuses the root, with
+/// the file and its error.
 pub fn parse_source_root_with_cache_in(
+    path: &Path,
+    cache_dir: Option<&Path>,
+) -> Result<ParsedSourceRoot> {
+    let parsed = parse_source_root_lenient_with_cache_in(path, cache_dir)?;
+    if let Some(file) = parsed.unparsed_files.first() {
+        parse_file_with_artifact_cache(file, None)
+            .with_context(|| format!("parse source-root files under {}", path.display()))?;
+    }
+    Ok(parsed)
+}
+
+/// Parse a source root and leave out the files that do not parse: they are
+/// named in [`ParsedSourceRoot::unparsed_files`], for a caller that refuses
+/// only what needs them (a syntax error in one package of a repository is no
+/// reason to refuse its other packages).
+pub fn parse_source_root_lenient_with_cache_in(
     path: &Path,
     cache_dir: Option<&Path>,
 ) -> Result<ParsedSourceRoot> {
@@ -565,6 +618,7 @@ pub fn parse_source_root_with_cache_in(
         record_source_root_cache_result(SourceRootCacheStatus::Hit, 0);
         timing.total_ms = elapsed_ms(total_started);
         return Ok(ParsedSourceRoot {
+            unparsed_files: unparsed_source_root_files(&files, &docs),
             documents: docs,
             file_count: files.len(),
             cache_status: SourceRootCacheStatus::Hit,
@@ -631,6 +685,7 @@ pub fn parse_source_root_with_cache_in(
     }
     timing.total_ms = elapsed_ms(total_started);
     Ok(ParsedSourceRoot {
+        unparsed_files: unparsed_source_root_files(&files, &docs),
         documents: docs,
         file_count: files.len(),
         cache_status,
@@ -642,6 +697,10 @@ pub fn parse_source_root_with_cache_in(
 
 pub fn parse_source_root_with_cache(path: &Path) -> Result<ParsedSourceRoot> {
     parse_source_root_with_cache_in(path, resolve_source_root_cache_dir().as_deref())
+}
+
+pub fn parse_source_root_lenient_with_cache(path: &Path) -> Result<ParsedSourceRoot> {
+    parse_source_root_lenient_with_cache_in(path, resolve_source_root_cache_dir().as_deref())
 }
 
 fn cache_prune_root_for_source_root_cache(cache_dir: &Path) -> PathBuf {
