@@ -759,22 +759,53 @@ impl TypeChecker {
         resolve_context: &str,
         ctx: &mut rumoca_eval_ast::eval::TypeCheckEvalContext,
     ) {
+        let mut followed = std::collections::HashSet::new();
+        Self::extract_class_constants_from_extends_once(
+            tree,
+            alias,
+            base_name,
+            resolve_context,
+            ctx,
+            &mut followed,
+        );
+    }
+
+    /// [Self::extract_class_constants_from_extends], each base class once.
+    /// A base name looked up from inside a class can find that class itself:
+    /// `redeclare function extends density` inside a class whose base's
+    /// `density` it replaces, the short form resolved from the replacing
+    /// class's own scope, where `density` is the replacing class. Following
+    /// that extends again recursed without end (a library's whole circuit
+    /// stopped by a stack overflow); a base already followed has given its
+    /// constants.
+    fn extract_class_constants_from_extends_once(
+        tree: &ClassTree,
+        alias: &str,
+        base_name: &str,
+        resolve_context: &str,
+        ctx: &mut rumoca_eval_ast::eval::TypeCheckEvalContext,
+        followed: &mut std::collections::HashSet<String>,
+    ) {
         let (base_class, resolved_qname) =
             Self::resolve_class_name_with_qname(tree, base_name, resolve_context);
         let Some(base_class) = base_class else {
             return;
         };
         let qname = resolved_qname.unwrap_or_else(|| base_name.to_string());
+        if !followed.insert(qname.clone()) {
+            return;
+        }
         Self::extract_class_constants(alias, base_class, ctx);
         // Recursively follow extends using resolved name as context
         for ext in &base_class.extends {
             Self::extract_extends_modification_constants(alias, ext, ctx);
-            Self::extract_class_constants_from_extends(
+            Self::extract_class_constants_from_extends_once(
                 tree,
                 alias,
                 &ext.base_name.to_string(),
                 &qname,
                 ctx,
+                followed,
             );
         }
     }
