@@ -5,7 +5,6 @@
 
 use super::*;
 
-pub(super) const ER070_EVALUATE_SCOPE: &str = "ER070";
 pub(super) const WR006_EVALUATE_WITHOUT_EFFECT: &str = "WR006";
 
 pub(super) fn check_annotation_restrictions(class: &ClassDef, diags: &mut Vec<Diagnostic>) {
@@ -44,15 +43,21 @@ fn check_non_component_evaluate_annotations(
         if !is_evaluate_annotation(expr) {
             continue;
         }
+        // (MLS §18.6 gives the annotation an effect on parameters and constants
+        // alone; a released library writes it into a class's own annotation
+        // beside its Documentation: without effect there, as on a component
+        // that is no parameter, and no reason to refuse the model)
         let label = label_from_expression(
             expr,
             "check_annotation_restrictions/non_component_evaluate",
-            format!("Evaluate is not allowed on {} '{}'", owner_kind, owner_name),
+            format!("Evaluate has no effect on {} '{}'", owner_kind, owner_name),
         )
         .expect("annotation expression must carry a span");
-        diags.push(semantic_error(
-            ER070_EVALUATE_SCOPE,
-            "annotation Evaluate is only allowed on parameter or constant components (MLS §18.6)",
+        diags.push(Diagnostic::warning(
+            WR006_EVALUATE_WITHOUT_EFFECT,
+            format!(
+                "annotation Evaluate has no effect on {owner_kind} '{owner_name}': only components declared with the parameter or constant prefix are evaluated (MLS §18.6)"
+            ),
             label,
         ));
     }
