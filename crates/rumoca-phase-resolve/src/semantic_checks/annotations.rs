@@ -67,9 +67,13 @@ fn check_non_component_evaluate_annotations(
 /// 4.1.0 relies on exactly that reading in
 /// `Modelica.Electrical.Machines.SpacePhasors.Functions.ToSpacePhasor`, whose
 /// protected `Integer m = size(x, 1)` carries `annotation(Evaluate=true)`.
-/// Function-local declarations therefore warn (WR006) and drop the annotation;
-/// every other class kind keeps the hard ER070 rejection, because there the
-/// modeler can express the intent with a `parameter`/`constant` prefix.
+/// Function-local declarations therefore warn (WR006) and drop the annotation.
+///
+/// The same holds for a component of any other class that is no parameter or
+/// constant (a block instance, a conditional input): released libraries carry
+/// the annotation there and the other tools take it as without effect, so it
+/// is a warning (WR006) and the annotation is dropped, not the ER070
+/// rejection upstream gives it. An annotation is no reason to refuse a model.
 fn check_component_evaluate_annotations(
     comp: &ast::Component,
     in_function: bool,
@@ -106,13 +110,13 @@ fn check_component_evaluate_annotations(
         let label = label_from_expression(
             expr,
             "check_annotation_restrictions/component_evaluate",
-            format!("Evaluate is not allowed on component '{}'", comp.name),
+            format!("Evaluate has no effect on component '{}'", comp.name),
         )
         .expect("annotation expression must carry a span");
-        diags.push(semantic_error(
-            ER070_EVALUATE_SCOPE,
+        diags.push(Diagnostic::warning(
+            WR006_EVALUATE_WITHOUT_EFFECT,
             format!(
-                "annotation Evaluate is only allowed on parameter or constant components; '{}' is not parameter or constant (MLS §18.6)",
+                "annotation Evaluate has no effect on '{}', which is no parameter or constant (MLS §18.6)",
                 comp.name
             ),
             label,
