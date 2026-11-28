@@ -1440,12 +1440,17 @@ fn instantiate_component(
             .mod_env()
             .get(&ast::QualifiedName::from_ident(&comp.name))
             .is_some_and(|modifier| modifier.final_);
-    let evaluate = EvaluateMark::resolve(
-        evaluate_annotation(comp),
-        is_final,
-        ctx.inherited_evaluate(),
-    );
     let effective_variability = resolve_effective_variability(comp, ctx.inherited_variability());
+    // MLS §18.6: Evaluate has effect on parameters and constants only. On any
+    // other component it says nothing (resolve warns, WR006), also not for
+    // the parameters inside it.
+    let evaluate_annotation = evaluate_annotation(comp).filter(|_| {
+        matches!(
+            effective_variability,
+            rumoca_core::Variability::Parameter(_) | rumoca_core::Variability::Constant(_)
+        )
+    });
+    let evaluate = EvaluateMark::resolve(evaluate_annotation, is_final, ctx.inherited_evaluate());
     let (class_overrides, has_forwarding_class_redeclare, nested_type_overrides) =
         resolve_component_nested_type_overrides(
             tree,

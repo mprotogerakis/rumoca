@@ -120,6 +120,7 @@ mod enumeration_literal_assertions;
 mod enumeration_ordinal_conversion;
 mod evaluable_parameters;
 mod evaluate_assert_fold;
+mod evaluate_on_non_parameter;
 mod event_clocks;
 #[cfg(feature = "msl-sim-tests")]
 mod event_clocks_initial_conjunction;
