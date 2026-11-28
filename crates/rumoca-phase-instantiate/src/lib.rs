@@ -1345,7 +1345,10 @@ fn validate_partial_component_instantiation(
     type_name: &str,
     allow_partial_instantiation: bool,
 ) -> InstantiateResult<()> {
-    if allow_partial_instantiation {
+    // (MLS §5.4: an outer declaration instantiates nothing of its own; its
+    // references go to the inner one, and a missing inner of a partial class is
+    // refused where an automatic inner would be made of it)
+    if allow_partial_instantiation || (comp.outer && !comp.inner) {
         return Ok(());
     }
 
