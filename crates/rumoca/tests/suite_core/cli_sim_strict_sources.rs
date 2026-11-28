@@ -121,7 +121,12 @@ fn source_selection_follows_sibling_imports_redeclares_and_root_order() {
         "within DemoLibrary; model Broken",
     )
     .unwrap();
-    let failed = simulate(base, &roots);
-    assert!(!failed.status.success());
-    assert!(String::from_utf8_lossy(&failed.stderr).contains("Unrelated.mo"));
+    // A file that does not parse refuses only the models that reach it: the
+    // root's other classes still serve (suite_core
+    // source_root_file_that_does_not_parse).
+    let unreached = simulate(base, &roots);
+    let stderr = String::from_utf8_lossy(&unreached.stderr);
+    assert!(unreached.status.success(), "{stderr}");
+    let output = fs::read_to_string(base.join("result.csv")).unwrap();
+    assert_eq!(output.lines().nth(1), Some("0,5,5"));
 }
