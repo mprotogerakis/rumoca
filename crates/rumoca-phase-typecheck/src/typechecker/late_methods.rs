@@ -131,6 +131,22 @@ impl TypeCheckTraversalCallbacks for TypeChecker {
         self.select_parameter_if_branch(cond_blocks)
     }
 
+    fn select_if_statement_branch(
+        &mut self,
+        cond_blocks: &[rumoca_ir_ast::StatementBlock],
+        _type_table: &TypeTable,
+    ) -> Option<usize> {
+        self.select_parameter_if_statement_branch(cond_blocks)
+    }
+
+    fn enter_unreached_branch(&mut self) {
+        self.unreached_branch_depth += 1;
+    }
+
+    fn leave_unreached_branch(&mut self) {
+        self.unreached_branch_depth -= 1;
+    }
+
     /// MLS §8.3.5: the condition of a when-equation must be a Boolean
     /// expression (ALG-011/EQN side).
     fn on_when_condition(&mut self, condition: &Expression, type_table: &TypeTable) {

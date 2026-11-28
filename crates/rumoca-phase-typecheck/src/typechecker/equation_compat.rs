@@ -319,7 +319,8 @@ impl TypeChecker {
             let Ok(index) = token.text.parse::<usize>() else {
                 continue;
             };
-            if index < 1 || index > *dim {
+            // (in a branch the parameters rule out the element is never read)
+            if (index < 1 || index > *dim) && self.unreached_branch_depth == 0 {
                 self.emit_typecheck_error(TypeCheckError::phase_diagnostic(
                     "ET009",
                     format!(
