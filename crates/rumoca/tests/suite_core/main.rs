@@ -26,6 +26,7 @@
 
 mod discrete_array_history_ranges;
 mod history_operator_checked;
+mod impure_function_with_body;
 mod inactive_when_assertion;
 mod initial_boolean_parameter;
 mod initialization_parameter_conditionals;
