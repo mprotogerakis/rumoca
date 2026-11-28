@@ -258,6 +258,9 @@ pub struct TypeChecker {
     /// Lexically active `for` iterators retain their range element types, not
     /// component references, and may shadow a component with the same name.
     current_iterators: Vec<(Option<rumoca_core::IndexBinderProvenance>, String, TypeId)>,
+    /// Depth of the if-statement branches being walked that the parameters rule
+    /// out: what stands there is never evaluated in this instance.
+    unreached_branch_depth: usize,
     /// Array domain contributed by the current structured class instance.
     /// Declaration-body equations are scalar over this implicit outer domain.
     current_instance_domain_shape: Vec<usize>,
@@ -312,6 +315,7 @@ impl TypeChecker {
             current_class_instance_id: None,
             current_instance_scope: None,
             current_iterators: Vec::new(),
+            unreached_branch_depth: 0,
             current_instance_domain_shape: Vec::new(),
             component_modifier_targets: HashMap::new(),
             component_modifier_member_types: HashMap::new(),
