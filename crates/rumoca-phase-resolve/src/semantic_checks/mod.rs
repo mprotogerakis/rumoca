@@ -87,7 +87,7 @@ const ER031_END_OUTSIDE_SUBSCRIPT: &str = "ER031";
 const ER032_DUPLICATE_COMPONENT_NAME: &str = "ER032";
 const ER033_COMPONENT_CLASS_NAME_CONFLICT: &str = "ER033";
 const ER034_CONNECTOR_PROTECTED_ELEMENT: &str = "ER034";
-const ER035_INPUT_PARAMETER_COMBINATION: &str = "ER035";
+const WR007_INPUT_PARAMETER_COMBINATION: &str = "WR007";
 const ER036_COMPONENT_NAME_EQUALS_CLASS_NAME: &str = "ER036";
 const ER037_PACKAGE_NON_CONSTANT_COMPONENT: &str = "ER037";
 const ER038_FUNCTION_EQUATION_SECTION: &str = "ER038";
@@ -647,8 +647,19 @@ fn check_expandable_connector_flow_restriction(
     ));
 }
 
-/// DECL-012: Input prefix combined with parameter/constant is forbidden.
+/// DECL-012: the `input` prefix combined with `parameter`/`constant`.
+///
+/// MLS §4.4.2.2: "Variables declared with the input type prefix must not also
+/// have the prefix parameter or constant." The grammar takes `parameter input`
+/// all the same, released libraries write it, and the other tools take it,
+/// because the declaration means nothing else than it would without the prefix
+/// that is too many: in a function it is a formal input (a function has no
+/// parameters), elsewhere `input` asks for a binding equation, which a
+/// parameter has by its modification or declaration. So it is a warning
+/// (WR007), not the ER035 rejection upstream gives it; the instantiation
+/// reads such a component outside a function as the parameter it is.
 fn check_input_parameter_combination(class: &ClassDef, diags: &mut Vec<Diagnostic>) {
+    let in_function = class.class_type == ClassType::Function;
     for (name, comp) in &class.components {
         let Causality::Input(input_token) = &comp.causality else {
             continue;
@@ -658,11 +669,14 @@ fn check_input_parameter_combination(class: &ClassDef, diags: &mut Vec<Diagnosti
             Variability::Constant(_) => "constant",
             _ => continue,
         };
-        diags.push(semantic_error(
-            ER035_INPUT_PARAMETER_COMBINATION,
+        let (kept, dropped) = match in_function {
+            true => ("input", var_str),
+            false => (var_str, "input"),
+        };
+        diags.push(Diagnostic::warning(
+            WR007_INPUT_PARAMETER_COMBINATION,
             format!(
-                "variable '{}' cannot combine 'input' with '{}' prefix (MLS §4.4.2.2)",
-                name, var_str
+                "variable '{name}' combines 'input' with the '{var_str}' prefix, which MLS §4.4.2.2 does not allow: it is taken as {kept}, '{dropped}' says nothing here"
             ),
             label_from_token(
                 input_token,
