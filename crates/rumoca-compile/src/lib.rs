@@ -75,6 +75,7 @@ pub mod source_roots {
     pub use crate::session::SourceRootRefreshPlan;
     pub use crate::source_root_cache::{
         ParsedSourceRoot, SourceRootCacheStatus, SourceRootCacheTiming,
+        parse_source_root_lenient_with_cache, parse_source_root_lenient_with_cache_in,
         parse_source_root_with_cache, parse_source_root_with_cache_in,
         parse_source_root_with_string_escape_policy, resolve_source_root_cache_dir,
         set_cache_root_override,

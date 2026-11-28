@@ -366,6 +366,7 @@ mod sampled_timer_accuracy;
 mod selected_package_vectorization;
 mod semi_linear_zero_flow;
 mod sign_integer_result;
+mod source_root_file_that_does_not_parse;
 mod state_coordinate_sources;
 mod state_select_priorities;
 mod structured_discrete_replay;
