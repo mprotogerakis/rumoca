@@ -240,6 +240,13 @@ pub(crate) fn validate_source_root_package_layout(
         docs_by_path.insert(PathBuf::from(uri), definition);
     }
 
+    // A package whose `package.mo` has no document (it did not parse) is not
+    // checked: there is no package to place its files in.
+    let roots: Vec<PathBuf> = roots
+        .into_iter()
+        .filter(|root| docs_by_path.contains_key(&root.join("package.mo")))
+        .collect();
+
     let mut violations = Vec::new();
     for root in &roots {
         validate_package_root(root, &docs_by_path, None, &mut violations)?;
@@ -361,7 +368,14 @@ fn validate_directory(
     // MLS §13.4.1: directories participating in the package tree must carry
     // a `package.mo` node; MLS §13.4.3 requires child entities to match their
     // enclosing package via `within`.
-    let children = collect_directory_children(dir)?;
+    let mut children = collect_directory_children(dir)?;
+    // (as above for what has no document)
+    children
+        .child_files
+        .retain(|file| docs_by_path.contains_key(file));
+    children
+        .package_child_dirs
+        .retain(|child| docs_by_path.contains_key(&child.join("package.mo")));
     if children.has_subentities() && !children.has_package_file {
         violations.push(CommonDiagnostic::global_error(
             "PKG-006",
