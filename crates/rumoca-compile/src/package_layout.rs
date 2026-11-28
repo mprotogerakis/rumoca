@@ -341,15 +341,12 @@ fn root_package_name(
 struct DirectoryChildren {
     has_package_file: bool,
     package_child_dirs: Vec<PathBuf>,
-    invalid_modelica_child_dirs: Vec<PathBuf>,
     child_files: Vec<PathBuf>,
 }
 
 impl DirectoryChildren {
     fn has_subentities(&self) -> bool {
-        !self.package_child_dirs.is_empty()
-            || !self.invalid_modelica_child_dirs.is_empty()
-            || !self.child_files.is_empty()
+        !self.package_child_dirs.is_empty() || !self.child_files.is_empty()
     }
 }
 
@@ -394,11 +391,6 @@ fn validate_directory(
         &mut owners_by_name,
         violations,
     )?;
-    register_invalid_child_dirs(
-        &children.invalid_modelica_child_dirs,
-        &mut owners_by_name,
-        violations,
-    );
 
     for child in children.package_child_dirs {
         validate_directory(
@@ -435,11 +427,14 @@ fn collect_directory_children(dir: &Path) -> Result<DirectoryChildren> {
         }
     }
 
-    let (package_child_dirs, invalid_modelica_child_dirs) = classify_child_dirs(child_dirs)?;
+    // MLS §13.4.1: a directory is a package by its `package.mo`. One without is
+    // no part of the package, whatever it holds (released libraries keep
+    // leftovers and data folders with `.mo` files so); the file collection
+    // does not descend into it either.
+    child_dirs.retain(|child| child.join("package.mo").is_file());
     Ok(DirectoryChildren {
         has_package_file: dir.join("package.mo").is_file(),
-        package_child_dirs,
-        invalid_modelica_child_dirs,
+        package_child_dirs: child_dirs,
         child_files,
     })
 }
@@ -454,7 +449,6 @@ fn emit_child_name_conflicts(
     let child_dir_names: BTreeSet<String> = children
         .package_child_dirs
         .iter()
-        .chain(children.invalid_modelica_child_dirs.iter())
         .filter_map(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
@@ -568,21 +562,6 @@ fn register_file_children(
     Ok(())
 }
 
-fn classify_child_dirs(child_dirs: Vec<PathBuf>) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
-    let mut package_child_dirs = Vec::new();
-    let mut invalid_modelica_child_dirs = Vec::new();
-    for child in child_dirs {
-        if child.join("package.mo").is_file() {
-            package_child_dirs.push(child);
-            continue;
-        }
-        if contains_direct_modelica_entities(&child)? {
-            invalid_modelica_child_dirs.push(child);
-        }
-    }
-    Ok((package_child_dirs, invalid_modelica_child_dirs))
-}
-
 fn register_package_child_dirs(
     root: &Path,
     root_name: &str,
@@ -609,25 +588,6 @@ fn register_package_child_dirs(
         )?;
     }
     Ok(())
-}
-
-fn register_invalid_child_dirs(
-    invalid_modelica_child_dirs: &[PathBuf],
-    owners_by_name: &mut BTreeMap<String, (String, Option<Span>)>,
-    violations: &mut Vec<CommonDiagnostic>,
-) {
-    for child in invalid_modelica_child_dirs {
-        violations.push(CommonDiagnostic::global_error(
-            "PKG-006",
-            format!("directory '{}' is missing package.mo", child.display()),
-        ));
-        let entity = child.display().to_string();
-        let name = child
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("<unknown>");
-        record_child_name(name, &entity, None, owners_by_name, violations);
-    }
 }
 
 fn validate_within_clause(
@@ -756,23 +716,6 @@ fn record_child_name(
         return;
     }
     owners_by_name.insert(name.to_string(), (owner.to_string(), span));
-}
-
-fn contains_direct_modelica_entities(dir: &Path) -> Result<bool> {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>())
-        .with_context(|| format!("read package directory {}", dir.display()))?;
-    entries.sort_by_key(|entry| entry.path());
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() && path.join("package.mo").is_file() {
-            return Ok(true);
-        }
-        if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("mo") {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn collect_all_modelica_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
