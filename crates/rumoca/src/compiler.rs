@@ -51,7 +51,7 @@ use rumoca_compile::compile::{
 };
 use rumoca_compile::parsing::{StoredDefinition, collect_compile_unit_source_files};
 use rumoca_compile::source_roots::{
-    PackageLayoutError, canonical_path_key, parse_source_root_with_cache,
+    PackageLayoutError, canonical_path_key, parse_source_root_lenient_with_cache,
     render_source_root_status_message, resolve_source_root_cache_dir, source_root_source_set_key,
 };
 use rumoca_core::{Diagnostic, DiagnosticSeverity};
@@ -414,7 +414,7 @@ impl Compiler {
         #[cfg(test)]
         SOURCE_ROOT_LOADS.with(|loads| loads.set(loads.get() + 1));
         let path_obj = Path::new(path);
-        let parsed_source_root = parse_source_root_with_cache(path_obj).map_err(|e| {
+        let parsed_source_root = parse_source_root_lenient_with_cache(path_obj).map_err(|e| {
             session.cancel_source_root_load(&path_key, expected_epoch);
             if let Some(package_layout_error) = e.downcast_ref::<PackageLayoutError>() {
                 return CompilerError::SourceDiagnosticsError {
@@ -446,6 +446,15 @@ impl Compiler {
             return Err(CompilerError::ParseError(format!(
                 "{path}: source root was not loaded because the session changed while it was parsed"
             )));
+        }
+        // A file of the root that does not parse is a document with its parse
+        // error, as a workspace file is: the error is the compile's when the
+        // model reaches a class of the file, and the root's other classes
+        // (a repository's other packages) are not refused for it.
+        for file in &parsed_source_root.unparsed_files {
+            let source = fs::read_to_string(file)
+                .map_err(|e| CompilerError::ParseError(format!("{}: {e}", file.display())))?;
+            let _ = session.update_document(&file.to_string_lossy(), &source);
         }
         let cache_dir = resolve_source_root_cache_dir();
         let _ = session.sync_source_root_semantic_summary_cache(
