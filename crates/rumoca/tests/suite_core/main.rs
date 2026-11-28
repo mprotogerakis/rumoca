@@ -27,6 +27,7 @@
 mod discrete_array_history_ranges;
 mod extends_order;
 mod history_operator_checked;
+mod impure_function_with_body;
 mod inactive_when_assertion;
 mod initial_boolean_parameter;
 mod initial_relation_refresh_owner;

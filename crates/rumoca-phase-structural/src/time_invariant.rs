@@ -179,10 +179,11 @@ fn expression_is_time_invariant<'dae>(
 ///
 /// MLS 3.7 §12.3 treats a function as impure when "It is declared impure. It
 /// is an external function without explicit purity. It calls another function
-/// treated as impure". A checked DAE admits no Modelica body declared impure,
-/// and records an external body's purity with the bare form already impure, so
-/// the greatest fixpoint below removes every function whose body reaches an
-/// impure callee. Recursion among pure functions stays pure.
+/// treated as impure". A Modelica body is impure in what it does only through
+/// an impure callee, whatever its declaration says, and a checked DAE records
+/// an external body's purity with the bare form already impure, so the
+/// greatest fixpoint below removes every function whose body reaches an impure
+/// callee. Recursion among pure functions stays pure.
 fn pure_functions(view: dae::DaeView<'_>) -> Vec<bool> {
     let functions = (0..view.function_count())
         .filter_map(|index| view.function_id(index).and_then(|id| view.function(id)))

@@ -94,16 +94,6 @@ fn validate_function_declaration(
             function.span,
         ));
     }
-    if function.external.is_none() && !function.pure {
-        return Err(ToDaeError::unsupported_flat(
-            "function lifecycle",
-            format!(
-                "`{}` declares an impure Modelica body, which MLS §12.3 does not permit",
-                function.name
-            ),
-            function.span,
-        ));
-    }
     for parameter in function
         .inputs
         .iter()
