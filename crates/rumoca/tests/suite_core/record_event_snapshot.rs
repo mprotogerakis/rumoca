@@ -218,7 +218,7 @@ end SnapshotProbe;"#
         .compile_str(&source, "impure_record_result.mo")
         .expect_err("independent projections must not duplicate an impure record call");
     assert!(
-        error.to_string().contains("impure Modelica body"),
+        error.to_string().contains("an impure function cannot preserve that contract"),
         "{error}"
     );
 }
