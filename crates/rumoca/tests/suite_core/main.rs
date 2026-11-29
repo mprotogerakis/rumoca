@@ -76,6 +76,7 @@ mod assertion_warning_level;
 mod backend_executor_differential;
 mod balance_diagnostic;
 mod bdf_episode_reset_intervals;
+mod reset_with_inputs;
 mod bilinear_function_constraint;
 mod boolean_connections;
 mod call_actual_faults;
