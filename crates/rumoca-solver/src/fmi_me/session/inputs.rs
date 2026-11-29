@@ -6,6 +6,28 @@ use crate::fmi_me::kernel::AcceptedInputWrite;
 use crate::fmi_me::{MeError, MeEventCause, MeTime, MeValueRef};
 
 impl MeSimulationSession<'_, '_> {
+    /// Restart the session at `start_time` from the pristine component state with `inputs`
+    /// written before its initialization: it then runs as a new session made with them, its
+    /// initial event iteration included (a `reset` followed by `set_inputs` initializes with the
+    /// inputs the session was made with and applies the new ones as an input event after).
+    /// Unknown names reject the restart before anything moves.
+    pub fn reset_with_inputs(
+        &mut self,
+        start_time: f64,
+        inputs: &[(&str, f64)],
+    ) -> Result<(), MeSessionError> {
+        self.require_usable()?;
+        let references = self.input_references(inputs)?;
+        let values: Vec<f64> = inputs.iter().map(|(_, value)| *value).collect();
+        let options = self.host.options.restarted_at(start_time)?;
+        self.deferred = None;
+        self.snapped_yield = None;
+        let restarted = self
+            .restart_session(options, Some((&references, &values)))
+            .map(|()| self.record_inputs(inputs));
+        self.host.guard_mutation(MeSessionLoss::Restart, restarted)
+    }
+
     /// Apply one declared input through the same transaction as a batch.
     pub fn set_input(&mut self, name: &str, value: f64) -> Result<(), MeSessionError> {
         self.set_inputs(&[(name, value)])
