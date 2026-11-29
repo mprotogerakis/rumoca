@@ -556,15 +556,27 @@ impl MeSimulationSession<'_, '_> {
         let options = self.host.options.restarted_at(start_time)?;
         self.deferred = None;
         self.snapped_yield = None;
-        let restarted = self.restart_session(options);
+        let restarted = self.restart_session(options, None);
         self.host.guard_mutation(MeSessionLoss::Restart, restarted)
     }
 
-    /// Discard every cache and rebuild the whole lifecycle.
-    fn restart_session(&mut self, options: MeSessionOptions) -> Result<(), MeSessionError> {
+    /// Discard every cache and rebuild the whole lifecycle; `inputs`, when given, are written
+    /// into the pristine component before its initialization (FMI allows an input write in
+    /// Instantiated), so the initial event iteration already sees them.
+    fn restart_session(
+        &mut self,
+        options: MeSessionOptions,
+        inputs: Option<(&[super::MeValueRef], &[f64])>,
+    ) -> Result<(), MeSessionError> {
         self.host
             .kernel
             .restart(options.start_time(), options.stop_time())?;
+        if let Some((references, values)) = inputs {
+            self.host
+                .kernel
+                .borrow_mut()?
+                .set_float64(references, values)?;
+        }
         self.host.trace.clear();
         self.host.inputs.clear();
         self.host.termination = None;
