@@ -98,6 +98,21 @@ impl SimulationSession {
         }
     }
 
+    /// Restart at `t_start` with `inputs` set before the initialization: as a new session made
+    /// with them runs, its initial event iteration too.
+    pub fn reset_with_inputs(&mut self, t_start: f64, inputs: &[(&str, f64)]) -> Result<(), SimulationDiagnosticError> {
+        match &mut self.inner {
+            #[cfg(feature = "solver-diffsol")]
+            SimulationSessionInner::Diffsol(session) => session
+                .reset_with_inputs(t_start, inputs)
+                .map_err(SimulationDiagnosticError::from),
+            #[cfg(feature = "solver-rk45")]
+            SimulationSessionInner::RkLike(session) => session
+                .reset_with_inputs(t_start, inputs)
+                .map_err(SimulationDiagnosticError::from),
+        }
+    }
+
     pub fn advance_to(&mut self, target_time: f64) -> Result<(), SimulationDiagnosticError> {
         match &mut self.inner {
             #[cfg(feature = "solver-diffsol")]
