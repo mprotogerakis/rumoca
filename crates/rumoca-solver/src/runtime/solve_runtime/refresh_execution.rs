@@ -348,6 +348,7 @@ impl ScalarExecutionView<'_> {
         };
         let projection_model = RefreshProjectionModel {
             runtime: *self,
+            least_squares_seed: false,
             seed_linearizations: None,
             #[cfg(test)]
             plan: projection_plan,

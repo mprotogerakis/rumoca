@@ -342,7 +342,7 @@ impl ScalarExecutionView<'_> {
                 seed_buf,
                 context,
                 |projection, block, seed| {
-                    self.seed_refresh_blocks((projection, &[block]), lin, solver_y, seed)
+                    self.seed_refresh_blocks((projection, &[block]), lin, solver_y, (seed, false))
                 },
             )?
         {
@@ -536,7 +536,7 @@ impl ScalarExecutionView<'_> {
             seed,
             self.row_eval_context(),
             |projection, block_index, seed| {
-                self.seed_refresh_blocks((projection, &[block_index]), lin, solver_y, seed)
+                self.seed_refresh_blocks((projection, &[block_index]), lin, solver_y, (seed, false))
             },
         )? {
             return Ok(());
@@ -561,21 +561,25 @@ impl ScalarExecutionView<'_> {
             (&plan.simultaneous_plan, &plan.simultaneous_block_indices),
             lin,
             solver_y,
-            seed,
+            (seed, false),
         )
     }
 
     /// [`Self::seed_refresh_with_plan`] over a projection plan whose blocks
     /// carry their issued indices, such as a subset of the refresh plan's.
+    ///
+    /// `least_squares_seed`: a block whose linearization is exactly singular
+    /// gives its minimum-norm tangent instead of refusing it (EX004).
     pub(super) fn seed_refresh_blocks(
         &self,
         (plan, block_indices): (&solve::AlgebraicProjectionPlan, &[usize]),
         lin: AlgebraicLinearization<'_>,
         solver_y: &[f64],
-        seed: &mut [f64],
+        (seed, least_squares_seed): (&mut [f64], bool),
     ) -> Result<(), RuntimeSolveError> {
         let projection_model = RefreshProjectionModel {
             runtime: *self,
+            least_squares_seed,
             seed_linearizations: Some(RefCell::new(SeedProjectionCache::at_point(
                 &self.scalar.seed_projection_cache,
                 lin,
