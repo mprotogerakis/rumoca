@@ -103,6 +103,10 @@ struct DiffsolBdfIntegrator {
     derivatives: Option<Rc<MeDerivativeHandle>>,
     solver: Option<BdfCell>,
     accepted_interval: Option<AcceptedInterval>,
+    /// Steps accepted since the host restarted the plugin's history after an
+    /// event (`None` before the first restart), for the Jacobian refresh at
+    /// the first accepted point after it ([`Self::advance`]).
+    steps_since_restart: Option<u32>,
 }
 
 impl DiffsolBdfIntegrator {
@@ -113,6 +117,7 @@ impl DiffsolBdfIntegrator {
             derivatives: None,
             solver: None,
             accepted_interval: None,
+            steps_since_restart: None,
         }
     }
 
@@ -284,20 +289,43 @@ impl MeIntegratorBackend for DiffsolBdfIntegrator {
         point: &MeContinuousPoint,
         derivatives: MeDerivativeHandle,
     ) -> Result<(), MeIntegrationError> {
+        // A plugin that already held a history is restarted by the host at an
+        // event: every event may change what the derivatives read.
+        let restart = self.solver.is_some();
         self.rebuild(
             point,
             Rc::new(derivatives),
             MeNumericalFailure::Construction,
-        )
+        )?;
+        self.steps_since_restart = restart.then_some(0);
+        Ok(())
     }
 
+    /// One BDF step.
+    ///
+    /// After a restart at an event the method takes its Jacobian at the
+    /// event's point, which is a boundary of the new mode: an overflow that
+    /// has just opened carries no flow there, and its law's slope at zero
+    /// flow is a hundred times the one a step later (a tank's level against
+    /// its volume: -620/s at the edge, a few per second once the overflow
+    /// runs). Diffsol keeps a Jacobian for up to 50 steps unless its Newton
+    /// iteration fails, and against such a stiff one every correction is
+    /// small and accepted after one iteration: the level went on rising at
+    /// the pre-event rate and overshot the edge by 1.7 mm, within the volume's
+    /// absolute tolerance. So the Jacobian is taken once more at the first
+    /// accepted point after a restart (a checkpoint refreshes it there and
+    /// leaves the history as it is); from there on Diffsol's own policy.
     fn advance(
         &mut self,
         request: &MeAdvanceRequest,
     ) -> Result<MeStepCandidate, MeIntegrationError> {
         self.require_current_point(request)?;
         let latest = request.latest_accepted_time();
+        let refresh_jacobian = self.steps_since_restart == Some(1);
         let candidate = self.require_solver_mut()?.with_dependent_mut(|_, method| {
+            if refresh_jacobian {
+                method.checkpoint();
+            }
             method
                 .set_stop_time(latest)
                 .map_err(|error| numerical(MeNumericalFailure::AdvanceExhausted, error))?;
@@ -347,6 +375,9 @@ impl MeIntegratorBackend for DiffsolBdfIntegrator {
             start_time: request.current().time(),
             end_time: candidate.accepted_time(),
         });
+        if let Some(steps) = self.steps_since_restart.as_mut() {
+            *steps = steps.saturating_add(1);
+        }
         Ok(candidate)
     }
 
