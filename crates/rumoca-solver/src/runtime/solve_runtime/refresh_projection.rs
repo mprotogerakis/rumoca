@@ -237,6 +237,9 @@ pub(super) struct RefreshProjectionModel<'a> {
     pub(super) plan_validated: bool,
     pub(super) jacobian_v: ProjectionJacobian<'a>,
     pub(super) seed_linearizations: Option<RefCell<std::cell::RefMut<'a, SeedProjectionCache>>>,
+    /// A block whose seed linearization is exactly singular gives its
+    /// minimum-norm tangent instead of refusing it (the initial tangent).
+    pub(super) least_squares_seed: bool,
 }
 
 pub(super) struct RuntimeManifoldProjection<'a> {
@@ -342,6 +345,10 @@ impl<'a> ProjectionJacobian<'a> {
 }
 
 impl ImplicitProjectionModel for RefreshProjectionModel<'_> {
+    fn least_squares_seed(&self) -> bool {
+        self.least_squares_seed
+    }
+
     fn linked_kernel(
         &self,
         request: crate::runtime::projection::KernelRequest<'_>,
@@ -1453,6 +1460,7 @@ impl ScalarExecutionView<'_> {
     ) -> Result<(), RuntimeSolveError> {
         let model = RefreshProjectionModel {
             runtime: *self,
+            least_squares_seed: false,
             seed_linearizations: None,
             #[cfg(test)]
             plan,
@@ -1504,6 +1512,7 @@ impl ScalarExecutionView<'_> {
     fn reduced_chart_projection_model(&self) -> RefreshProjectionModel<'_> {
         RefreshProjectionModel {
             runtime: *self,
+            least_squares_seed: false,
             seed_linearizations: None,
             #[cfg(test)]
             plan: &self.scalar.algebraic_refresh.value_projection_plan,

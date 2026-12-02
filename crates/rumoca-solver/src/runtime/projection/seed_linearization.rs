@@ -162,6 +162,59 @@ impl SeedBlockLinearization {
         })
     }
 
+    /// [`Self::solve`], and where the matrix is exactly singular and
+    /// `least_squares` asks for it, the minimum-norm least-squares solution:
+    /// rows and columns equilibrated to unit largest entries, singular values
+    /// below the matrix's rounding dropped. A right-hand side outside the
+    /// range is then answered only in the least-squares sense; the seed's
+    /// residual check refuses it.
+    pub(super) fn solve_or_least_squares(
+        &self,
+        rhs: &DVector<f64>,
+        least_squares: bool,
+    ) -> Option<DVector<f64>> {
+        self.solve(rhs).or_else(|| {
+            least_squares
+                .then(|| self.solve_least_squares(rhs))
+                .flatten()
+        })
+    }
+
+    fn solve_least_squares(&self, rhs: &DVector<f64>) -> Option<DVector<f64>> {
+        let mut matrix = self.jacobian.as_dense().into_owned();
+        let mut rhs = rhs.clone();
+        for row in 0..matrix.nrows() {
+            let scale = matrix.row(row).amax();
+            if scale > 0.0 && scale.is_finite() {
+                matrix.row_mut(row).scale_mut(scale.recip());
+                rhs[row] /= scale;
+            }
+        }
+        let column_scales = (0..matrix.ncols())
+            .map(|column| {
+                let scale = matrix.column(column).amax();
+                if scale > 0.0 && scale.is_finite() {
+                    scale
+                } else {
+                    1.0
+                }
+            })
+            .collect::<Vec<_>>();
+        for (column, scale) in column_scales.iter().enumerate() {
+            matrix.column_mut(column).scale_mut(scale.recip());
+        }
+        let svd = matrix.svd(true, true);
+        let rounding = svd.singular_values.max() * f64::EPSILON * svd.singular_values.len() as f64;
+        let mut solution = svd.solve(&rhs, rounding).ok()?;
+        for (value, scale) in solution.iter_mut().zip(&column_scales) {
+            *value /= scale;
+        }
+        solution
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(solution)
+    }
+
     pub(super) fn trace_singular(
         &self,
         model: &dyn ImplicitProjectionModel,
@@ -274,11 +327,11 @@ fn refine_direction<M: ImplicitProjectionModel>(
     if residual.iter().all(|&value| value == 0.0) {
         return Ok(());
     }
-    let correction = linearization.solve(&(-residual)).ok_or_else(|| {
-        RuntimeSolveError::DirectionalDerivativeUnavailable {
+    let correction = linearization
+        .solve_or_least_squares(&(-residual), model.least_squares_seed())
+        .ok_or_else(|| RuntimeSolveError::DirectionalDerivativeUnavailable {
             reason: "algebraic projection sensitivity matrix is singular during refinement".into(),
-        }
-    })?;
+        })?;
     for (&index, correction) in block.y_indices.iter().zip(correction.iter()) {
         let value = seed[index] + correction;
         if !value.is_finite() {
