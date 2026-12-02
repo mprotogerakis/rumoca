@@ -52,6 +52,7 @@ pub(in super::super) fn selected_projection(
 ) -> RefreshProjectionModel<'_> {
     RefreshProjectionModel {
         runtime: runtime.scalar_execution().unwrap(),
+        least_squares_seed: false,
         seed_linearizations: None,
         plan: &runtime
             .scalar_execution()

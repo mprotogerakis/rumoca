@@ -84,6 +84,12 @@ pub(crate) trait ImplicitProjectionModel {
         Ok(false)
     }
 
+    /// Whether a block whose seed linearization is exactly singular gives its
+    /// minimum-norm tangent instead of refusing it.
+    fn least_squares_seed(&self) -> bool {
+        false
+    }
+
     fn algebraic_seed_linearization(
         &self,
         block_index: usize,
@@ -708,7 +714,8 @@ fn project_algebraic_seed_with_plan_inner<M: ImplicitProjectionModel>(
             block.rows.len(),
             block_residual.into_iter().map(|value| -value),
         );
-        let Some(solution) = linearization.solve(&rhs) else {
+        let Some(solution) = linearization.solve_or_least_squares(&rhs, model.least_squares_seed())
+        else {
             linearization.trace_singular(model, block_index, block, y, args, &rhs);
             if let Some((unknowns, mode)) = singular_mode(block, args.parameters) {
                 return Err(RuntimeSolveError::SingularActiveMode { unknowns, mode });

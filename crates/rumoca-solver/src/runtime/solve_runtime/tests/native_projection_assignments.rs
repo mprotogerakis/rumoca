@@ -187,6 +187,7 @@ fn failed_native_refresh_restores_values_without_disabling_native_execution() {
 fn projection(runtime: &SolveRuntime) -> RefreshProjectionModel<'_> {
     RefreshProjectionModel {
         runtime: runtime.scalar_execution().unwrap(),
+        least_squares_seed: false,
         seed_linearizations: None,
         plan: &runtime
             .scalar_execution()
