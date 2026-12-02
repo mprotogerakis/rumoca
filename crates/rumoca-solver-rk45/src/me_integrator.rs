@@ -29,6 +29,9 @@ use crate::dense_output::Dopri5DenseOutput;
 
 const METHOD: &str = "rk45";
 const MIN_STEP: f64 = 1.0e-12;
+/// How often one advance retakes a step a stage of which left the start's
+/// root domains while its end did not; past it the step is accepted as before.
+const MAX_DEPARTURE_RETAKES: u32 = 8;
 const CONTINUOUS_EXTENSION_ORDER: u32 = 4;
 /// Step factor after the component discarded a trial point.
 const DISCARD_SHRINK: f64 = 0.25;
@@ -118,12 +121,15 @@ impl Rk45Integrator {
         }
     }
 
+    /// One trial step: its embedded error norm, and the abscissa of the
+    /// first stage that lay past a root surface where the step's end does not
+    /// ([`MeDerivativeHandle::departs_start_domains`]).
     fn trial_step(
         &mut self,
         time: f64,
         state: &[f64],
         step: f64,
-    ) -> Result<f64, MeIntegrationError> {
+    ) -> Result<(f64, Option<f64>), MeIntegrationError> {
         let derivatives = self.derivatives.as_ref().ok_or_else(|| {
             MeIntegrationError::numerical(
                 METHOD,
@@ -147,6 +153,15 @@ impl Rk45Integrator {
         }
         combine_stage_into(state, step, &[(&k[0], 1.0 / 5.0)], &mut y[0])?;
         evaluate_derivative(derivatives, time + step * (1.0 / 5.0), &y[0], &mut k[1])?;
+        let mut departure = None;
+        let mut note = |abscissa: f64, stage: &[f64]| {
+            if departure.is_none()
+                && derivatives.departs_start_domains(time + step * abscissa, stage)
+            {
+                departure = Some(abscissa);
+            }
+        };
+        note(1.0 / 5.0, &y[0]);
 
         combine_stage_into(
             state,
@@ -155,6 +170,7 @@ impl Rk45Integrator {
             &mut y[1],
         )?;
         evaluate_derivative(derivatives, time + step * (3.0 / 10.0), &y[1], &mut k[2])?;
+        note(3.0 / 10.0, &y[1]);
 
         combine_stage_into(
             state,
@@ -167,6 +183,7 @@ impl Rk45Integrator {
             &mut y[2],
         )?;
         evaluate_derivative(derivatives, time + step * (4.0 / 5.0), &y[2], &mut k[3])?;
+        note(4.0 / 5.0, &y[2]);
 
         combine_stage_into(
             state,
@@ -180,6 +197,7 @@ impl Rk45Integrator {
             &mut y[3],
         )?;
         evaluate_derivative(derivatives, time + step * (8.0 / 9.0), &y[3], &mut k[4])?;
+        note(8.0 / 9.0, &y[3]);
 
         combine_stage_into(
             state,
@@ -194,6 +212,7 @@ impl Rk45Integrator {
             &mut y[4],
         )?;
         evaluate_derivative(derivatives, time + step, &y[4], &mut k[5])?;
+        note(1.0, &y[4]);
 
         combine_stage_into(
             state,
@@ -208,6 +227,9 @@ impl Rk45Integrator {
             &mut y[5],
         )?;
         evaluate_derivative(derivatives, time + step, &y[5], &mut k[6])?;
+        // The step's end past the surface too: the root scan finds it there.
+        let departure =
+            departure.filter(|_| !derivatives.departs_start_domains(time + step, &y[5]));
         combine_stage_into(
             state,
             step,
@@ -221,13 +243,14 @@ impl Rk45Integrator {
             ],
             &mut y[6],
         )?;
-        error_norm(
+        let norm = error_norm(
             state,
             &y[5],
             &y[6],
             &self.state_absolute_tolerances,
             self.relative_tolerance,
-        )
+        )?;
+        Ok((norm, departure))
     }
 
     fn proposed_step(&self, request: &MeAdvanceRequest) -> Result<f64, MeIntegrationError> {
@@ -335,8 +358,9 @@ impl MeIntegratorBackend for Rk45Integrator {
         request: &MeAdvanceRequest,
     ) -> Result<MeStepCandidate, MeIntegrationError> {
         let mut step = self.proposed_step(request)?;
+        let mut retakes = 0;
         loop {
-            let error_norm =
+            let (error_norm, departure) =
                 match self.trial_step(request.current().time(), request.current().states(), step) {
                     // The component refused a trial point of this step: reject
                     // it and retry a smaller one, exactly as for a large error.
@@ -355,6 +379,19 @@ impl MeIntegratorBackend for Rk45Integrator {
                 ));
             }
             if error_norm <= 1.0 {
+                // A stage past a root surface the step's end is not past: the
+                // held relation's model there bent the step back, and neither
+                // end shows the crossing. Retake it shorter, at most up to that
+                // stage, until its end lies past the surface or no stage does.
+                if let Some(abscissa) = departure
+                    && retakes < MAX_DEPARTURE_RETAKES
+                    && step > MIN_STEP
+                {
+                    retakes += 1;
+                    self.fsal_time = None;
+                    step *= abscissa.min(0.5);
+                    continue;
+                }
                 return self.retain_interval(request.current(), step, error_norm);
             }
             self.fsal_time = None;
