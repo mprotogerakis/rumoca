@@ -272,6 +272,7 @@ mod index_reduction_parameter_branch;
 mod indexed_function_constraint;
 mod initial_algorithm_test;
 mod initial_alias_domain;
+mod initial_cone_seed;
 mod initial_discrete_array_definitions;
 mod initial_discrete_continuous_reads;
 mod initial_discrete_relations;
