@@ -741,6 +741,7 @@ impl ScalarExecutionView<'_> {
         }
         let projection_model = RefreshProjectionModel {
             runtime: *self,
+            least_squares_seed: false,
             seed_linearizations: None,
             #[cfg(test)]
             plan,
@@ -841,7 +842,15 @@ impl ScalarExecutionView<'_> {
             if pass > 0 && !changed {
                 return Ok(seed);
             }
-            self.seed_refresh_blocks(plan, lin, y, &mut seed)?;
+            // At an iterate of the initial Newton a block can be exactly
+            // singular where the solution is regular: a loop started at equal
+            // pressures carries no flow, and a volume-free pump's energy
+            // balance `0 = m_flow*(h_in - h) + W` then leaves `h` free. Its
+            // free direction moves no initial row there (each reads `h` times
+            // the zero flow), so the minimum-norm tangent is that derivative;
+            // the outer Newton's step creates the flow. A solution still
+            // singular is refused where the run linearizes it.
+            self.seed_refresh_blocks(plan, lin, y, (&mut seed, true))?;
         }
         Err(RuntimeSolveError::solve_ir(format!(
             "initial residual tangent did not converge at t={t}"

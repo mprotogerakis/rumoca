@@ -85,6 +85,7 @@ fn projection_affinity_treats_earlier_block_values_as_coefficients() {
     let scalar = view.scalar;
     let projection = RefreshProjectionModel {
         seed_linearizations: None,
+        least_squares_seed: false,
         runtime: view,
         plan: &scalar.algebraic_refresh.simultaneous_plan,
         block_indices: &scalar.algebraic_refresh.simultaneous_block_indices,
