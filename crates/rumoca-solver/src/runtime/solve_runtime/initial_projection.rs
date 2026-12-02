@@ -689,6 +689,18 @@ impl ScalarExecutionView<'_> {
     /// Reconstruct the coordinates of a subset of the algebraic refresh
     /// ([`Self::refresh_block_subset`]) in `solver_y`, by projecting its blocks
     /// in plan order; coordinates outside the subset keep their values.
+    ///
+    /// The blocks start where the complete refresh starts them: from the
+    /// plan's causal seed rows ([`Self::refresh_slots_with_plan`]). From the
+    /// coordinates the initial Newton holds instead (declaration starts), an
+    /// algebraic loop with more than one solution can settle on another one
+    /// than in the complete view the initialization is certified against;
+    /// which one it found turned on the order of the equations. Only the
+    /// subset's own coordinates take the seed: the others, the initial
+    /// Newton's unknowns among them, keep their values. The seed is evaluated
+    /// on a copy and past the static rows' cache, which an evaluation-local
+    /// view must not fill; one that cannot be evaluated is dropped as the
+    /// complete refresh drops it.
     fn refresh_algebraic_block_subset(
         &self,
         (plan, block_indices): (&solve::AlgebraicProjectionPlan, &[usize]),
@@ -697,6 +709,36 @@ impl ScalarExecutionView<'_> {
         params: &[f64],
         (tol, max_iters): (f64, usize),
     ) -> Result<(), RuntimeSolveError> {
+        let incoming = solver_y.to_vec();
+        let mut seeded = incoming.clone();
+        let refresh = &self.scalar.algebraic_refresh;
+        let seed = self
+            .refresh_slots_once(
+                refresh.static_causal_rows(),
+                refresh.static_causal_sequence,
+                t,
+                &mut seeded,
+                params,
+            )
+            .and_then(|()| {
+                self.refresh_slots_once(
+                    refresh.dynamic_causal_rows(),
+                    refresh.dynamic_causal_sequence,
+                    t,
+                    &mut seeded,
+                    params,
+                )
+            });
+        match seed {
+            Ok(()) => {
+                for block in plan.blocks.scalar_blocks() {
+                    for &index in &block.y_indices {
+                        solver_y[index] = seeded[index];
+                    }
+                }
+            }
+            Err(error) => restore_after_causal_seed_error(error, solver_y, &incoming)?,
+        }
         let projection_model = RefreshProjectionModel {
             runtime: *self,
             seed_linearizations: None,
