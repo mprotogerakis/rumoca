@@ -546,6 +546,13 @@ pub fn explicit_euler(model: &flat::Model, period: f64) -> Result<flat::Model, T
         observe(&mut eq.residual, &scope, &mut added)?;
     }
     m.equations = equations;
+    // (and the bindings of what varies, equations too: `Boolean late = time > 1` reads the tick's
+    // time, not a time event's)
+    for v in m.variables.values_mut() {
+        if let Some(b) = v.binding.as_mut().filter(|_| !matches!(v.variability, Variability::Parameter(_) | Variability::Constant(_))) {
+            observe(b, &scope, &mut added)?;
+        }
+    }
     m.structured_equations.clear();
 
     // the whens: on samples as they are (read at a tick); on anything else, at each tick where

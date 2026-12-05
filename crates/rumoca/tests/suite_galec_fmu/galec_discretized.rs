@@ -73,3 +73,28 @@ fn a_continuous_model_discretized_goes_through_the_galec_targets() {
         }
     }
 }
+
+/// A binding of what varies is an equation too: read at the tick, its time the tick's (no time
+/// event, which GALEC refuses) and a state its value at the tick's start.
+#[test]
+fn a_binding_over_time_or_a_state_is_read_at_the_tick() {
+    const BOUND: &str = r#"
+model Bound
+  input Real y;
+  output Boolean after = time > 1 "on from the first tick past 1 s";
+  output Real twice = 2*lag;
+  Real lag(start = 0);
+equation
+  der(lag) = y - lag;
+end Bound;
+"#;
+    let c = Compiler::new().model("Bound").compile_str_discretized(BOUND, "bound.mo", 0.1).unwrap_or_else(|e| panic!("{e}"));
+    let files = render_target_files(&c, "Bound", "galec", None).unwrap_or_else(|e| panic!("{e:#}"));
+    let alg = &files.iter().find(|f| f.path.ends_with(".alg")).unwrap().content;
+    if std::env::var_os("SHOW_ALG").is_some() {
+        println!("{alg}");
+    }
+    for want in ["self.after := self.'time.tick' > real(1);", "self.twice := real(2) * self.'previous(lag)';"] {
+        assert!(alg.contains(want), "{want}\n{alg}");
+    }
+}
