@@ -6,7 +6,7 @@
 //! - each state `x` discrete, `x = pre(x) + period*'der.x'` at each tick, `'der.x'` an
 //!   algebraic variable its derivative's equation now defines; everywhere else `x` read as
 //!   `pre(x)`, the state at the tick's start;
-//! - `time` a discrete variable, 0 at the first tick, `period` on at each;
+//! - `time` the ticks counted times `period`: 0 at the first tick, `period` on at each;
 //! - `initial()` true at the first tick; `edge(b)`, `change(v)`, and `pre(v)` of a variable no
 //!   `when` sets, against a memory of it set at each tick;
 //! - a `when` on another condition than a sample: at each tick, its equations taking effect
@@ -154,6 +154,9 @@ struct Added {
     taken: HashSet<String>,
     first: Option<String>,
     time: Option<String>,
+    /// the ticks' count, in a `when` of its own: what reads the time is computed after it, and the
+    /// tick's other memories (of an event that reads the time) after that
+    ticks: Option<flat::WhenEquation>,
     /// a discrete variable's value before the first tick (an initial equation `pre(v) = e`, else
     /// its start): its memory's start
     pre_starts: HashMap<String, Expression>,
@@ -215,19 +218,22 @@ impl Added {
         pre(var(&name))
     }
 
-    /// The time at this tick: 0 at the first, `period` on at each.
+    /// The time at this tick: 0 at the first, `period` on at each; the ticks counted, times the
+    /// period (a sum of periods drifts by its roundings, and in single precision stops growing once
+    /// the period is below half its spacing: after 24 days of 0.1 s).
     fn time(&mut self, period: f64) -> Expression {
         let name = match &self.time {
             Some(n) => n.clone(),
             None => {
-                let n = self.fresh("time.tick");
-                self.vars.push((n.clone(), Kind::Real, literal(Literal::Real(-period))));
-                self.assign(&n, binary(OpBinary::Add, pre(var(&n)), literal(Literal::Real(period))), "a discretized model's time");
+                let n = self.fresh("time.ticks");
+                self.vars.push((n.clone(), Kind::Integer, literal(Literal::Integer(-1))));
+                let value = binary(OpBinary::Add, pre(var(&n)), literal(Literal::Integer(1)));
+                self.ticks = Some(flat::WhenEquation::Assign { target: VarName::new(&n), value, span: at(), origin: "a discretized model's ticks".into() });
                 self.time = Some(n.clone());
                 n
             }
         };
-        var(&name)
+        binary(OpBinary::Mul, var(&name), literal(Literal::Real(period)))
     }
 }
 
@@ -716,10 +722,16 @@ pub fn explicit_euler(model: &flat::Model, period: f64) -> Result<flat::Model, T
             m.variable_type_names.insert(VarName::new(name.clone()), type_name.to_string());
         }
     }
-    if !added.tick.is_empty() {
+    let sampled = |equations: Vec<flat::WhenEquation>| {
         let mut branch = flat::WhenBranch::new(builtin(BuiltinFunction::Sample, vec![literal(Literal::Integer(0)), literal(Literal::Real(period))]), at());
-        branch.equations = added.tick;
-        m.when_chains.push(flat::WhenChain::new(branch, at()));
+        branch.equations = equations;
+        flat::WhenChain::new(branch, at())
+    };
+    if let Some(ticks) = added.ticks.take() {
+        m.when_chains.push(sampled(vec![ticks]));
+    }
+    if !added.tick.is_empty() {
+        m.when_chains.push(sampled(added.tick));
     }
     Ok(m)
 }
