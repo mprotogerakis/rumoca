@@ -58,8 +58,8 @@ fn a_continuous_model_discretized_goes_through_the_galec_targets() {
                 "self.lag := self.'previous(lag)' + (0.1 * ((self.y - self.'previous(lag)') / self.T));",
                 "self.integral := self.'previous(integral)' + (0.1 * (self.w - self.'previous(lag)'));",
                 "self.lag := 1.0;",
-                "self.'time.tick' := -0.1;",
-                "self.'time.tick' := self.'previous(time.tick)' + 0.1;",
+                "self.'time.ticks' := -1;",
+                "self.'time.ticks' := self.'previous(time.ticks)' + 1;",
                 ":= self.'previous(trips)' + 1;",
                 "self.'pre.when' := self.alarm;",
                 "self.'pre.of.h' := true;",
@@ -94,7 +94,7 @@ end Bound;
     if std::env::var_os("SHOW_ALG").is_some() {
         println!("{alg}");
     }
-    for want in ["self.after := self.'time.tick' > real(1);", "self.twice := real(2) * self.'previous(lag)';"] {
+    for want in ["self.after := (real(self.'time.ticks') * 0.1) > real(1);", "self.twice := real(2) * self.'previous(lag)';"] {
         assert!(alg.contains(want), "{want}\n{alg}");
     }
 }
