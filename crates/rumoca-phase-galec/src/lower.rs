@@ -467,6 +467,18 @@ fn classify_variables<'dae>(
     let mut variables = Vec::new();
     let mut errors = Vec::new();
     for (id, variable) in view.variables() {
+        // A String parameter or constant has no GALEC scalar type, and no equation GALEC
+        // projects can read one (an expression that does is refused where it reads it): it
+        // is left out of the projection, a text a tool keeps beside the code (an MTP's
+        // texts, a recipe's values), not a reason to refuse the model.
+        if variable.value_type().scalar_type() == dae::ScalarType::String
+            && matches!(
+                variable.role(),
+                dae::VariableRole::Parameter | dae::VariableRole::Constant
+            )
+        {
+            continue;
+        }
         let causally_defined = definitions.definition_for_variable(id).is_some()
             || definitions.fully_defines_variable(id);
         let classified =
