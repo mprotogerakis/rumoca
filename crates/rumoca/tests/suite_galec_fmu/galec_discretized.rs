@@ -98,3 +98,40 @@ end Bound;
         assert!(alg.contains(want), "{want}\n{alg}");
     }
 }
+
+/// A String parameter or constant has no GALEC type: left out of the projection (a text a tool keeps
+/// beside the code), not a reason to refuse the model; one an equation reads is still refused.
+#[test]
+fn a_string_parameter_is_left_out_of_the_galec_targets() {
+    let texts = r#"
+model Texts
+  block B
+    parameter String Label = "a valve" "its text";
+    parameter String Answers[2] = {"Yes", "No"};
+    constant String Unit = "%";
+    input Real u;
+    output Real y;
+  equation
+    y = 2*u;
+  end B;
+  B b(Label = "the feed valve");
+  input Real u;
+  output Real y;
+  Real x(start = 0) "a lag: the clock the discretization gives";
+equation
+  der(x) = u - x;
+  b.u = u;
+  y = b.y + x;
+end Texts;
+"#;
+    let c = Compiler::new().model("Texts").compile_str_discretized(texts, "texts.mo", 0.1).unwrap_or_else(|e| panic!("{e}"));
+    for target in ["galec", "embedded-c-galec"] {
+        let files = render_target_files(&c, "Texts", target, None).unwrap_or_else(|e| panic!("{target}: {e:#}"));
+        // (the code itself: the C's tool files, its .clang-format, say other things)
+        let all: String = files.iter().filter(|f| [".alg", ".c", ".h"].iter().any(|e| f.path.ends_with(e))).map(|f| f.content.as_str()).collect();
+        assert!(!all.contains("Label") && !all.contains("Answers") && (target != "galec" || all.contains("'b.y' := real(2) * 'b.u'")), "{target}:\n{all}");
+    }
+    let read = texts.replace("y = 2*u;", "y = if Label == \"a valve\" then u else 2*u;");
+    let c = Compiler::new().model("Texts").compile_str_discretized(&read, "texts.mo", 0.1);
+    assert!(c.is_err() || render_target_files(&c.unwrap(), "Texts", "galec", None).is_err(), "a String an equation reads");
+}
