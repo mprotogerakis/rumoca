@@ -111,6 +111,17 @@ pub(crate) fn lower_layout_with_arithmetic<'dae>(
     view: dae::DaeView<'dae>,
     arithmetic: crate::SolveModelArithmetic,
 ) -> Result<LoweredLayout<'dae>, LowerError> {
+    lower_layout_with_state_order(view, arithmetic, None)
+}
+
+/// [`lower_layout_with_arithmetic`] with the states' `Y` columns in `state_order` (the
+/// state variables' indices, each once) instead of their declaration order: a coupled
+/// derivative block's states side by side, whatever order they were declared in.
+pub(crate) fn lower_layout_with_state_order<'dae>(
+    view: dae::DaeView<'dae>,
+    arithmetic: crate::SolveModelArithmetic,
+    state_order: Option<&[u32]>,
+) -> Result<LoweredLayout<'dae>, LowerError> {
     refuse_integer_row_targets_without_domain(view, arithmetic.rows)?;
     let mut bindings = IndexMap::new();
     let mut shapes = IndexMap::new();
@@ -129,6 +140,7 @@ pub(crate) fn lower_layout_with_arithmetic<'dae>(
         &mut shapes,
         &mut shape_spans,
         &mut variables,
+        state_order,
     )?;
     let p = append_p_variables(
         view,
@@ -711,6 +723,7 @@ fn append_y_variables(
     shapes: &mut IndexMap<VarName, Vec<usize>>,
     shape_spans: &mut IndexMap<VarName, rumoca_core::Span>,
     slots: &mut [VariableSlot],
+    state_order: Option<&[u32]>,
 ) -> Result<YColumns, LowerError> {
     let mut columns = YColumns {
         scalar_count: 0,
@@ -723,10 +736,18 @@ fn append_y_variables(
         dae::VariableRole::Algebraic,
         dae::VariableRole::Output,
     ] {
-        for (id, variable) in view
+        let in_view = view
             .variables()
             .filter(|(_, variable)| variable.role() == role)
-        {
+            .collect::<Vec<_>>();
+        let ordered = match state_order {
+            Some(order) if role == dae::VariableRole::State => order
+                .iter()
+                .filter_map(|index| in_view.iter().find(|(id, _)| id.index() == *index).copied())
+                .collect::<Vec<_>>(),
+            _ => in_view,
+        };
+        for (id, variable) in ordered {
             let base = columns.scalar_count;
             columns.scalar_count = base.checked_add(variable.scalar_count()).ok_or_else(|| {
                 LowerError::contract(
