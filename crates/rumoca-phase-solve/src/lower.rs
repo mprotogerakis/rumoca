@@ -8,7 +8,9 @@ use rumoca_ir_solve as solve;
 use rumoca_phase_structural::{self as structural, BltBlock, EquationRef, UnknownId};
 
 use crate::LowerError;
-use crate::layout::{LoweredLayout, StorageClass, lower_layout_with_call_arithmetic};
+use crate::layout::{
+    LoweredLayout, StorageClass, lower_layout_with_call_arithmetic, lower_layout_with_state_order,
+};
 
 mod algebraic_family;
 pub(crate) mod algorithm_block;
@@ -70,14 +72,25 @@ pub(crate) fn lower_solve_problem(
             "the model has no variables or equations to simulate",
         ));
     }
-    let mut lowered = lower_layout_with_call_arithmetic(view, call_arithmetic)?;
-    lowered.refresh_profile = profile;
-    lowered.assertion_roots = crate::layout::AssertionRoots::of_product(
-        profile,
-        lowered.solve_layout.state_scalar_count(),
-    );
+    let layout = |order: Option<&[u32]>| -> Result<LoweredLayout<'_>, LowerError> {
+        let mut lowered = lower_layout_with_state_order(view, call_arithmetic, order)?;
+        lowered.refresh_profile = profile;
+        lowered.assertion_roots = crate::layout::AssertionRoots::of_product(
+            profile,
+            lowered.solve_layout.state_scalar_count(),
+        );
+        Ok(lowered)
+    };
+    let mut lowered = layout(None)?;
+    let mut matched = structural_matching(view, &lowered, structural.as_ref())?;
+    // A coupled derivative block whose states the declaration order sets apart: the states
+    // laid out again with each such block side by side, and matched again.
+    if let Some(order) = contiguous_state_order(view, &lowered, &matched.derivative_blocks) {
+        lowered = layout(Some(&order))?;
+        matched = structural_matching(view, &lowered, structural.as_ref())?;
+    }
+    let structural = matched;
     let clocks = clocks::lower_clocks(view, &lowered)?;
-    let structural = structural_matching(view, &lowered, structural.as_ref())?;
     clocks::reject_clocked_continuous_feedback(view, &clocks, &structural)?;
     clocks::reject_cross_clock_coincident_cycle(view, &clocks, &structural)?;
     let derivatives = index_continuous_rows(
@@ -2776,6 +2789,79 @@ fn owner_provenance(owner: dae::ContinuousOwnerView<'_>) -> dae::DaeProvenance {
         dae::ContinuousOwnerView::Residual { equation, .. } => equation.provenance(),
         dae::ContinuousOwnerView::Structured { family, .. } => family.provenance(),
     }
+}
+
+/// The states' order for the layout where a coupled derivative block's states lie apart in
+/// their declaration order (`x, v, phi, w` with `der(v)` and `der(w)` in one block): the
+/// state variables of each such block together, where the first of them stands, the others
+/// as declared. None where every block's states are side by side already. A block that
+/// takes some scalars of an array and not others may stay apart; its lowering says so.
+fn contiguous_state_order<'dae>(
+    view: dae::DaeView<'dae>,
+    layout: &LoweredLayout<'dae>,
+    blocks: &[Vec<(usize, UnknownId<'dae>)>],
+) -> Option<Vec<u32>> {
+    let span = first_model_span(view);
+    let mut groups: Vec<Vec<u32>> = Vec::new();
+    let mut apart = false;
+    for block in blocks.iter().filter(|block| block.len() > 1) {
+        let mut slots = Vec::new();
+        let mut states = Vec::new();
+        for (_, unknown) in block {
+            let UnknownId::Derivative { state, scalar } = unknown else {
+                continue;
+            };
+            if let Ok(solve::ScalarSlot::Y { index, .. }) =
+                variable_scalar_slot(layout, state.index(), *scalar as usize, span)
+            {
+                slots.push(index);
+            }
+            if !states.contains(&state.index()) {
+                states.push(state.index());
+            }
+        }
+        slots.sort_unstable();
+        apart |= slots.windows(2).any(|pair| pair[1] != pair[0] + 1);
+        // (a variable in two blocks, an array's scalars: one group)
+        let mut merged = states;
+        groups.retain(|group| {
+            let shares = group.iter().any(|state| merged.contains(state));
+            if shares {
+                let more = group
+                    .iter()
+                    .filter(|state| !merged.contains(state))
+                    .copied()
+                    .collect::<Vec<_>>();
+                merged.extend(more);
+            }
+            !shares
+        });
+        groups.push(merged);
+    }
+    if !apart {
+        return None;
+    }
+    let declared = view
+        .variables()
+        .filter(|(_, variable)| variable.role() == dae::VariableRole::State)
+        .map(|(id, _)| id.index())
+        .collect::<Vec<_>>();
+    let mut order = Vec::with_capacity(declared.len());
+    for state in &declared {
+        if order.contains(state) {
+            continue;
+        }
+        match groups.iter().find(|group| group.contains(state)) {
+            Some(group) => order.extend(
+                declared
+                    .iter()
+                    .filter(|other| group.contains(other))
+                    .copied(),
+            ),
+            None => order.push(*state),
+        }
+    }
+    Some(order)
 }
 
 fn first_model_span(view: dae::DaeView<'_>) -> Span {
