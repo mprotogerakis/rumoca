@@ -1166,6 +1166,9 @@ impl MeSimulationSession<'_, '_> {
     ) -> Result<(MeAcceptedStep, Option<MeRootApplication>), MeSessionError> {
         let step = self.accept_proposal(proposal)?;
         crate::runtime::hotpath_stats::inc_solver_step();
+        crate::runtime::hotpath_stats::note_accepted_step(
+            step.accepted().time() - step.previous().time(),
+        );
         self.host.sliding.begin_interval();
         debug_assert!(
             step.order() > 0,

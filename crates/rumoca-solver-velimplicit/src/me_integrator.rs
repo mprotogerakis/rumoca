@@ -257,6 +257,7 @@ impl VelImplicitIntegrator {
         self.jacobian_valid = true;
         self.steps_since_refresh = 0;
         self.factored_step = None;
+        rumoca_solver::note_jacobian_evaluations(1);
         Ok(())
     }
 
