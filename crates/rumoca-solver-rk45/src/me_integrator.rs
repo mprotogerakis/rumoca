@@ -347,6 +347,7 @@ impl MeIntegratorBackend for Rk45Integrator {
                     // The component refused a trial point of this step: reject
                     // it and retry a smaller one, exactly as for a large error.
                     Err(MeIntegrationError::ComponentDiscard { .. }) => {
+                        rumoca_solver::note_rejected_step();
                         self.fsal_time = None;
                         step = self.shrink_after_discard(request, step)?;
                         continue;
@@ -371,6 +372,7 @@ impl MeIntegratorBackend for Rk45Integrator {
                     bounded_departure_retake(request.current().time(), step, abscissa)
             {
                 retakes += 1;
+                rumoca_solver::note_rejected_step();
                 self.fsal_time = None;
                 step = retry;
                 continue;
@@ -378,6 +380,7 @@ impl MeIntegratorBackend for Rk45Integrator {
             if error_norm <= 1.0 {
                 return self.retain_interval(request.current(), step, error_norm);
             }
+            rumoca_solver::note_rejected_step();
             self.fsal_time = None;
             if step <= MIN_STEP {
                 return Err(MeIntegrationError::StepSizeUnderflow {

@@ -45,8 +45,9 @@ pub use runtime::fallbacks::{
 };
 #[cfg(not(kani))]
 pub use runtime::hotpath_stats::{
-    AffineLinearizationCounts, HotpathStatsSnapshot, affine_linearization_counts, note_integrator,
-    reset as reset_step_counts, reset_affine_linearization_counts, snapshot as step_counts,
+    AffineLinearizationCounts, HotpathStatsSnapshot, SolverStats, affine_linearization_counts,
+    note_integrator, note_jacobian_evaluations, note_rejected_step, reset as reset_step_counts,
+    reset_affine_linearization_counts, snapshot as step_counts, solver_stats,
 };
 #[cfg(not(kani))]
 pub use runtime::jacobian::{

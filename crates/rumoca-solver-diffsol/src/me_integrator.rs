@@ -169,6 +169,10 @@ struct DiffsolBdfIntegrator {
     /// event (`None` before the first restart), for the Jacobian refresh at
     /// the first accepted point after it ([`Self::advance`]).
     steps_since_restart: Option<u32>,
+    /// Diffsol's counts as last seen (rejected trials: failed error tests
+    /// and nonlinear solves; linear solver setups, a Jacobian each), whose
+    /// growth goes into the thread's solver statistics.
+    stats_seen: (usize, usize),
 }
 
 impl DiffsolBdfIntegrator {
@@ -186,6 +190,7 @@ impl DiffsolBdfIntegrator {
             work,
             totals: WorkTotals::default(),
             steps_since_restart: None,
+            stats_seen: (0, 0),
         }
     }
 
@@ -260,6 +265,7 @@ impl DiffsolBdfIntegrator {
         self.derivatives = Some(derivatives);
         self.totals.replace_method(self.method_counts());
         self.solver = Some(solver);
+        self.stats_seen = (0, 0);
         self.accepted_interval = None;
         self.publish_work();
         if let Some(observation) = &self.observation {
@@ -468,8 +474,25 @@ impl DiffsolBdfIntegrator {
                     "Diffsol reported an unrepresentable continuous-extension order",
                 )
             })?;
-            Ok(MeStepCandidate::new(state.t, states, order))
+            let stats = method.get_statistics();
+            let counts = (
+                stats.number_of_error_test_failures + stats.number_of_nonlinear_solver_fails,
+                stats.number_of_linear_solver_setups,
+            );
+            Ok((MeStepCandidate::new(state.t, states, order), counts))
         })?;
+        let (candidate, counts) = candidate;
+        // (a solver made anew counts from 0 again)
+        let seen = if counts.0 < self.stats_seen.0 || counts.1 < self.stats_seen.1 {
+            (0, 0)
+        } else {
+            self.stats_seen
+        };
+        for _ in seen.0..counts.0 {
+            rumoca_solver::note_rejected_step();
+        }
+        rumoca_solver::note_jacobian_evaluations((counts.1 - seen.1) as u64);
+        self.stats_seen = counts;
         if self
             .derivatives
             .as_ref()
