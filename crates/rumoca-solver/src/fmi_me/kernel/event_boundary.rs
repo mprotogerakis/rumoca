@@ -29,14 +29,28 @@ pub(super) fn event_boundary_horizon(event: RuntimeEventStop, target: f64, horiz
 }
 
 impl SolveMeKernel {
+    /// `input_event`: the boundary is an input event's at the instant of a time event whose
+    /// relations were read past it already (the importer wrote an input an event owner reads
+    /// at that instant): where that time event is done, its updates apply past the instant,
+    /// where the time event read its relations.
     pub(super) fn process_runtime_event_boundary(
         &mut self,
         event_time: f64,
         horizon: f64,
         event: RuntimeEventStop,
+        input_event: bool,
     ) -> Result<EventBoundaryOutcome, MeError> {
-        self.apply_event_time(event_time, event)?;
         let right_time = bounded_event_right_limit_time(event_time, horizon);
+        // An input event at an instant whose time event is done already sees the
+        // instant as that event left it: its relations (`time > c` at c) read past
+        // the instant, where the time event read them (as far as its horizon, the
+        // stop time), not at the instant itself, where `time > c` is false again
+        // and a `when` on it would fire twice. (The schedule hands this boundary
+        // an event that no longer asks for the relation pass: it ran already.)
+        let past = (input_event && self.state_time_coincidence.is_consumed())
+            .then(|| bounded_event_right_limit_time(event_time, self.stop_time))
+            .filter(|past| *past > event_time);
+        self.apply_event_time(event_time, event, past)?;
         let right_limit_t = if event.observe_right_limit
             && event.pre_mode == EventPreMode::FollowCurrent
             && right_time > event_time
@@ -95,6 +109,7 @@ impl SolveMeKernel {
         &mut self,
         event_time: f64,
         event: RuntimeEventStop,
+        past: Option<f64>,
     ) -> Result<(), MeError> {
         if self.advance_state_to_event_right_limit {
             self.time = event_time;
@@ -116,8 +131,9 @@ impl SolveMeKernel {
         self.pending_event_pre_y = Some(event_pre_y);
         self.pending_event_pre_p = Some(event_pre_p);
         self.seed_scheduled_root_relation_overrides(event_time, event);
-        let application_time =
-            event_update_application_time(event_time, self.time, self.state_time_coincidence);
+        let application_time = past.unwrap_or_else(|| {
+            event_update_application_time(event_time, self.time, self.state_time_coincidence)
+        });
         let row_filter = if self.state_time_coincidence.is_consumed() {
             EventUpdateRowFilter::UnownedOnly
         } else {

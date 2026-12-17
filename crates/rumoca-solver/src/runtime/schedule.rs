@@ -153,6 +153,12 @@ impl SolveStopSchedule {
         self.relation_read_at = Some(instant);
     }
 
+    /// Whether the relation right-limit pass ran at the scheduled `instant`.
+    pub fn relation_read(&self, instant: f64) -> bool {
+        self.relation_read_at
+            .is_some_and(|read| sample_time_match_with_tol(instant, read))
+    }
+
     fn coincident_event_at(&self, time: f64) -> Option<CoincidentScheduledEvent> {
         let mut found = None;
         for event in &self.events {
