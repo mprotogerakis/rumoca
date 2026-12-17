@@ -1868,7 +1868,12 @@ impl SolveMeKernel {
                     .map_or(entry.event_time.min(entry.horizon), |(_, event)| {
                         event_boundary_horizon(event, entry.horizon, self.stop_time)
                     });
-                let outcome = self.process_runtime_event_boundary(event_time, horizon_t, event)?;
+                let outcome = self.process_runtime_event_boundary(
+                    event_time,
+                    horizon_t,
+                    event,
+                    entry.cause == MeEventCause::InputEvent && coincident_time_event.is_some(),
+                )?;
                 let right_limit_t = outcome.right_limit_t;
                 if coincident_time_event.is_some() {
                     self.stop_schedule.advance_past(event_time);
@@ -1893,6 +1898,7 @@ impl SolveMeKernel {
                     entry.event_time,
                     event_boundary_horizon(event, entry.horizon, self.stop_time),
                     event,
+                    false,
                 )?;
                 self.advance_state_to_event_right_limit = false;
                 self.stop_schedule.advance_past(entry.event_time);
