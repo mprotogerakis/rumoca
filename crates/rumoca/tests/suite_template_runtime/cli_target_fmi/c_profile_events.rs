@@ -268,6 +268,26 @@ initial equation
   pv0 = pv;
 end HeldInit;
 
+model BranchJacobian
+  function guarded
+    input Real x;
+    output Real y;
+  algorithm
+    assert(x > -1e9, "in range");
+    y := x;
+  end guarded;
+  Real level(start = 2, fixed = true);
+  Real p(start = 1e5);
+  Boolean regular = level >= 1.1;
+equation
+  der(level) = -0.5;
+  if regular then
+    p + 1e-6 * p ^ 2 = 1.2e5 + guarded(1000 * level);
+  else
+    p = 1e5;
+  end if;
+end BranchJacobian;
+
 model HomotopyRoot
   Real x(start = -2);
   Real s(start = 0, fixed = true);
@@ -762,6 +782,22 @@ fn packaged_fmi_initialization_iterates_held_discretes_like_the_simulation() {
         model: "HeldInit",
         variables: &["x", "o", "p0"],
         stop: 4.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
+}
+
+/// An if-equation branch that calls a checked function lowers to a lazy
+/// conditional, so its unknown `p` is read inside the arm alone. Its Newton
+/// needs the arm's derivative: a zero one leaves `p` at its start and the
+/// initialization fails.
+#[test]
+fn packaged_fmi_unknowns_read_inside_a_conditional_arm_are_solved() {
+    assert_cases_agree(&[Case {
+        model: "BranchJacobian",
+        variables: &["level", "p"],
+        stop: 3.0,
         interval: 0.25,
         input: &[],
         reference: Reference::Simulation,
