@@ -12,6 +12,7 @@ pub struct FmiBindingProgram {
     initialization_only: bool,
     parameter_rows: Vec<usize>,
     state_start_rows: Vec<usize>,
+    discrete_start_rows: Vec<usize>,
     quotient_seed_rows: Vec<usize>,
 }
 
@@ -75,6 +76,24 @@ impl BindingExecution {
         self
     }
 
+    /// Rows that start a discrete or a `pre` value
+    /// (`parameter_updates::is_discrete_start`): written while initializing
+    /// only, as a state start is.
+    pub(super) fn classify_discrete_starts(mut self, problem: &crate::SolveProblem) -> Self {
+        let targets = problem.initialization.update_targets();
+        for program in &mut self.programs {
+            let (starts, rows) = std::mem::take(&mut program.parameter_rows)
+                .into_iter()
+                .partition(|&row| {
+                    super::parameter_updates::is_discrete_start(problem, &targets[row])
+                });
+            program.parameter_rows = rows;
+            program.discrete_start_rows = starts;
+            program.initialization_only = program.parameter_rows.is_empty();
+        }
+        self
+    }
+
     pub(super) fn source(&self) -> &ScalarProgramBlock {
         &self.source
     }
@@ -115,7 +134,8 @@ impl SolveBindingExecution {
         let init = &model.problem.initialization;
         let execution =
             BindingExecution::checked(init.update_rhs(), init.update_targets(), &order)?
-                .classify_quotient_seeds(&model.problem);
+                .classify_quotient_seeds(&model.problem)
+                .classify_discrete_starts(&model.problem);
         Ok(Self { execution, levels })
     }
 
@@ -178,6 +198,7 @@ fn program(
         initialization_only: parameter_rows.is_empty(),
         parameter_rows,
         state_start_rows,
+        discrete_start_rows: Vec::new(),
         quotient_seed_rows: Vec::new(),
     })
 }

@@ -209,6 +209,7 @@ pub(super) fn validate(
             ScalarSlot::P { index, .. } if problem.discrete.update_targets.contains(slot) => {
                 Some(index)
             }
+            ScalarSlot::P { index, .. } if is_discrete_start(problem, slot) => Some(index),
             ScalarSlot::Y { .. } if owns(problem, SolveVariableStorageRole::State, slot) => None,
             _ => return Err("C initialization can only assign parameters and state starts"),
         };
@@ -218,7 +219,7 @@ pub(super) fn validate(
         p[*target] = false;
     }
     let programs = init.update_rhs().programs();
-    let mut outputs = Vec::with_capacity(programs.len());
+    let mut outputs: Vec<Vec<usize>> = Vec::with_capacity(programs.len());
     let mut cursor = 0;
     for program in programs {
         let count = crate::ScalarProgramBlock::program_output_count(program);
@@ -237,9 +238,24 @@ pub(super) fn validate(
     if cursor != targets.len() {
         return Err("missing parameter binding output");
     }
+    // A discrete start runs while initializing only, at the start time
+    // (MLS §8.6: `count := integer((time - startTime)/period)`), after the
+    // inputs: time is settled for it alone.
+    let starts: std::collections::BTreeSet<_> = init
+        .update_targets()
+        .iter()
+        .filter(|slot| is_discrete_start(problem, slot))
+        .filter_map(|slot| match slot {
+            ScalarSlot::P { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    let (start_rows, rows): (Vec<_>, Vec<_>) = (0..programs.len()).partition(|i| {
+        !outputs[*i].is_empty() && outputs[*i].iter().all(|index| starts.contains(index))
+    });
     // Discrete event-memory starts can depend on inputs supplied in initialization mode.
     // Settle parameter bindings first to preserve their stricter variability contract.
-    let (event_rows, parameter_rows): (Vec<_>, Vec<_>) = (0..programs.len()).partition(|i| {
+    let (event_rows, parameter_rows): (Vec<_>, Vec<_>) = rows.into_iter().partition(|i| {
         let written: &Vec<usize> = &outputs[*i];
         !written.is_empty()
             && written.iter().all(|index| {
@@ -271,8 +287,60 @@ pub(super) fn validate(
     let (events, event_levels) =
         dependency_order(calls, programs, &input_starts, &outputs, &y, &mut p).map_err(explain)?;
     order.extend(events);
+    let (start_order, start_levels) =
+        order_at_start(calls, programs, &start_rows, &outputs, &y, &mut p).map_err(explain)?;
+    order.extend(start_order);
     order.extend(seeds);
-    Ok((order, levels + event_levels))
+    Ok((order, levels + event_levels + start_levels))
+}
+
+/// [`dependency_order`] of the discrete starts, which run at the start
+/// instant alone: `time` is as settled for them as a parameter.
+///
+/// [`dependency_order`]: super::static_assertions::scalar_dependencies::dependency_order
+fn order_at_start(
+    calls: &SolvePureCallTable,
+    programs: &[Vec<crate::LinearOp>],
+    rows: &[usize],
+    outputs: &[Vec<usize>],
+    y: &[bool],
+    p: &mut [bool],
+) -> Result<(Vec<usize>, usize), super::static_assertions::scalar_dependencies::OrderError> {
+    let at_start: Vec<Vec<crate::LinearOp>> = programs
+        .iter()
+        .map(|ops| {
+            ops.iter()
+                .map(|op| match op {
+                    crate::LinearOp::LoadTime { dst } => crate::LinearOp::Const {
+                        dst: *dst,
+                        value: 0.0,
+                    },
+                    op => op.clone(),
+                })
+                .collect()
+        })
+        .collect();
+    super::static_assertions::scalar_dependencies::dependency_order(
+        calls, &at_start, rows, outputs, y, p,
+    )
+}
+
+/// MLS §8.6: an initial equation that fixes a discrete a guarded `when`
+/// owns (`pulseStart = startTime`) or a `pre` value (`pre(y) = y_start`). The
+/// value holds from initialization until that discrete's own event, so the
+/// component assigns it while initializing only, as it does a state start.
+pub(super) fn is_discrete_start(problem: &SolveProblem, slot: &ScalarSlot) -> bool {
+    let ScalarSlot::P { index, .. } = *slot else {
+        return false;
+    };
+    !problem.discrete.update_targets.contains(slot)
+        && (owns(problem, SolveVariableStorageRole::DiscreteReal, slot)
+            || owns(problem, SolveVariableStorageRole::DiscreteValue, slot)
+            || problem
+                .solve_layout
+                .pre_param_bindings
+                .iter()
+                .any(|binding| binding.dest_p_index == index))
 }
 
 /// Whether `slot` lies in a storage run of `role`.

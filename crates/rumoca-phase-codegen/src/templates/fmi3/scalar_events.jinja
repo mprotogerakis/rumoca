@@ -311,6 +311,24 @@ static int rmc_delay_refresh(ModelInstance* m) {
     m->rmc_delay_step = step;
     return 0;
 }
+/* initial_projection.rs refresh_initial_delay_values (rmc_init_delays, which
+   runs only inside an initialization projection): MLS §3.7.2, while
+   initializing delay(u, ...) = u. Each delayed value is held at its source at
+   the settled coordinate, until none moves, before the initial event's
+   discrete equations read it. -1 error */
+static int rmc_delay_hold(ModelInstance* m) {
+    double source[RMC_DELAYS], delay_time[RMC_DELAYS], delay_max[RMC_DELAYS];
+    for (int pass = 0; pass != 64; ++pass) {
+        if (settle_values(m) != {{ prefix }}OK || rmc_delay_rows(m, source, delay_time, delay_max) != 0) return -1;
+        bool moved = false;
+        for (size_t k = 0; k != RMC_DELAYS; ++k) {
+            double* slot = &m->p[rmc_delay_slot[k]];
+            if (memcmp(slot, &source[k], sizeof(double)) != 0) { *slot = source[k]; moved = true; }
+        }
+        if (!moved) return 0;
+    }
+    return -1;
+}
 static void rmc_delay_push(ModelInstance* m, size_t k, double time, double value) {
     double* t = RMC_DELAY_T(m, k); double* v = RMC_DELAY_V(m, k);
     size_t* n = &m->rmc_delay_n[k];
@@ -1399,6 +1417,11 @@ static {{ prefix }}Status rmc_events_initialize(ModelInstance* m, const double* 
     (void)seed_before;
     bool changed = false;
     m->rmc_override_count = 0;
+{%- if fmi.delays > 0 %}
+    /* (after the initialization's own refresh, before the initial event's
+       discrete equations read a delayed value) */
+    if (rmc_delay_hold(m) != 0) return {{ prefix }}Error;
+{%- endif %}
 {%- if ev.has_quotient_memory %}
     /* Seed the unclocked discrete equations that supply array subscripts to
        the first algebraic refresh. A guarded sample is still inactive here. */

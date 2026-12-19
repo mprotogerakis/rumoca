@@ -216,7 +216,8 @@ impl FmiCCodegenView {
             &update_order,
         )
         .map_err(FmiCCodegenError)?
-        .classify_quotient_seeds(&view.model.problem);
+        .classify_quotient_seeds(&view.model.problem)
+        .classify_discrete_starts(&view.model.problem);
         let state_reinitializations =
             super::state_event_access::derive(&view.model.problem, view.metadata.variables());
         let dae_mode = view.dae_mode.clone();
@@ -257,7 +258,8 @@ impl TryFrom<FmiEventFreeCodegenView> for FmiCCodegenView {
             &update_order,
         )
         .map_err(FmiCCodegenError)?
-        .classify_quotient_seeds(&value.model.problem);
+        .classify_quotient_seeds(&value.model.problem)
+        .classify_discrete_starts(&value.model.problem);
         let state_reinitializations =
             super::state_event_access::derive(&value.model.problem, value.metadata.variables());
         let dae_mode = value.dae_mode.clone();

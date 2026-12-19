@@ -209,6 +209,51 @@ equation
   der(z) = ud;
 end DelayedRamp;
 
+model DelayedSwitch
+  Boolean on;
+  Real x(start = 40, fixed = true);
+  Real u = delay(x, 1);
+  Real o = if on then 1 else 0;
+equation
+  on = pre(on) and u < 41 or u < 39;
+  der(x) = if on then 1 else -1;
+end DelayedSwitch;
+
+model DiscreteStarts
+  parameter Integer n0 = 5;
+  Boolean on;
+  Boolean pulse = time >= pulseStart and time < pulseStart + 0.5;
+  discrete Real pulseStart;
+  Integer n;
+  discrete Integer count;
+  discrete Real tStart;
+  Real x(start = 40, fixed = true);
+  Real o = if on then 1 else 0;
+  Real p = if pulse then 1 else 0;
+  Real c = n;
+  Real w = if time < tStart + 0.5 then 3 else 0;
+initial equation
+  pre(on) = true;
+  pulseStart = 0.3;
+  pre(n) = n0;
+initial algorithm
+  count := integer((time + 0.25) / 1);
+  tStart := -0.25 + count;
+equation
+  on = pre(on) and x < 41 or x < 39;
+  der(x) = if on then 4 else -4;
+  when sample(0.3, 1) then
+    pulseStart = time;
+  end when;
+  when pulse then
+    n = pre(n) + 2;
+  end when;
+  when integer((time + 0.25) / 1) > pre(count) then
+    count = pre(count) + 1;
+    tStart = time;
+  end when;
+end DiscreteStarts;
+
 model HomotopyRoot
   Real x(start = -2);
   Real s(start = 0, fixed = true);
@@ -671,6 +716,26 @@ fn packaged_fmi_delays_match_the_simulation() {
         input: &[],
         reference: Reference::Simulation,
     }]);
+}
+
+/// MLS §8.6 starts of discretes: `pre(on) = true`, a discrete a sampled `when`
+/// owns, `pre(n) = n0`, and an initial algorithm that reads time, each holding
+/// until that discrete's own event; and a discrete equation that reads a
+/// delayed value while initializing, where `delay(x, 1) = x` (§3.7.2).
+#[test]
+fn packaged_fmi_discrete_starts_match_the_simulation() {
+    let case = |model, variables| Case {
+        model,
+        variables,
+        stop: 3.0,
+        interval: 0.1,
+        input: &[],
+        reference: Reference::Simulation,
+    };
+    assert_cases_agree(&[
+        case("DiscreteStarts", &["x", "o", "p", "c", "w"]),
+        case("DelayedSwitch", &["x", "u", "o"]),
+    ]);
 }
 
 /// An assertion whose predicate reads time or a state is admitted through the
