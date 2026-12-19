@@ -110,10 +110,17 @@ fn fmi_ls_wasm_issue_988_checks_the_source_storage_role() {
         .model("Issue09")
         .compile_str(&source, "Issue09.mo")
         .expect("compile the structured input-copy control");
-    let error = rumoca::prepare_packaged_target(&compiled, "Issue09", "fmi-ls-wasm")
-        .err()
-        .expect("the fixed-source copy view requires a parameter");
-    assert!(format!("{error:#}").contains("requires a contiguous parameter copy"));
+    // (fork: a structured equation that is no parameter copy is taken over as
+    // scalar discrete rows, so the input copy is admitted without the copy
+    // view)
+    let work = tempfile::tempdir().expect("component work directory");
+    let root = work.path().join("input");
+    rumoca::prepare_packaged_target(&compiled, "Issue09", "fmi-ls-wasm")
+        .expect("the input copy runs as scalar rows")
+        .write_build_inputs(&root)
+        .expect("write the FMI-LS-Wasm component sources");
+    let model = fs::read_to_string(root.join("csrc/model.c")).unwrap();
+    assert!(!model.contains("rmc_copy_structured_parameters"));
 }
 
 #[test]

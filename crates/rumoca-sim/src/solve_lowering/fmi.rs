@@ -148,6 +148,11 @@ fn lower_fmi_export_component_for(
         profile,
         call_arithmetic,
     )?;
+    // The scalar profile is the generated C kernel's, which executes scalar
+    // discrete rows only.
+    if profile == rumoca_ir_solve::RefreshProfile::Scalar {
+        return diagnosed(rumoca_phase_solve::fmi::finish_fmi_c_component(lowered));
+    }
     finish_component(lowered)
 }
 

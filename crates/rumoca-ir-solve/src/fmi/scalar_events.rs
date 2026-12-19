@@ -29,6 +29,13 @@ use crate::{
     UnaryOp,
 };
 
+/// Whether the C event profile executes every structured discrete equation of
+/// `problem` as a contiguous copy of an unchanged parameter run (one compact
+/// loop each); true also where there is none.
+pub fn structured_equations_are_parameter_copies(problem: &SolveProblem) -> bool {
+    parameter_copies::ParameterCopies::derive(problem).is_ok()
+}
+
 /// The Solve IR facts the generated component reads to execute events.
 #[derive(Debug, Serialize)]
 pub struct ScalarEventProfile {

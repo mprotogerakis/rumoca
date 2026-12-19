@@ -125,6 +125,7 @@ pub use root_location::{
 };
 pub use scalar_events::{
     ScalarEventProfile, scalar_event_profile, scalar_event_profile_with_initial_seeds,
+    structured_equations_are_parameter_copies,
 };
 pub use static_assertions::accepted_step_assertions;
 

@@ -191,6 +191,7 @@ mod fmi_region_links;
 mod fmi_solve_binding_execution;
 #[cfg(target_os = "linux")]
 mod fmi_stateless_c_warnings;
+mod fmi_structured_discrete_rows;
 mod fmi_total_tangent_owners;
 mod for_eq_array_test;
 mod for_loop_element_derivative_alias;
