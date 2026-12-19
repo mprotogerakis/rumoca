@@ -87,6 +87,15 @@ equation
   end when;
 end StartedLocal;
 
+model HomotopyRoot
+  Real x(start = -2);
+  Real s(start = 0, fixed = true);
+  Boolean far = s > 1;
+equation
+  0 = homotopy(actual = x ^ 3 - 4 * x - 1, simplified = x - 2);
+  der(s) = x;
+end HomotopyRoot;
+
 model RelationSwitch
   Real x(start = 1.0, fixed = true);
   Boolean low;
@@ -229,6 +238,8 @@ fn generated_state_event_c_compiles_without_warnings_when_optimized() {
         ("Jitter", "fmi3"),
         ("DynamicDeadline", "fmi2"),
         ("DynamicDeadline", "fmi3"),
+        ("HomotopyRoot", "fmi2"),
+        ("HomotopyRoot", "fmi3"),
     ] {
         let (sources, units) = render(work.path(), model, target);
         for (level, unit) in ["-O2", "-O3"]

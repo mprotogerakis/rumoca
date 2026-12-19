@@ -25,6 +25,16 @@ fn generated_fmi_c_admits_a_start_set_before_initialization() {
     run_driver("StartedLocal", STARTED_DRIVER);
 }
 
+/// `homotopy(actual, simplified)` (MLS §3.7.4.3): the initialization walks
+/// from the simplified system (`x = 2`) to the actual one (`x^3 - 4x - 1 = 0`)
+/// and ends on the root that path reaches, 2.1149..., where a cold solve of the
+/// actual system from the start -2 ends on -1.8608.... Each run after a reset
+/// walks it again.
+#[test]
+fn generated_fmi_c_initialization_follows_the_homotopy_path() {
+    run_driver("HomotopyRoot", HOMOTOPY_DRIVER);
+}
+
 /// Compile `driver` against the rendered FMI 2 and FMI 3 sources of `model`
 /// and run it.
 fn run_driver(model: &str, driver: &str) {
@@ -164,6 +174,29 @@ int main(void) {
     CHECK(derivatives(c, &derivative) == 0 && derivative == -4);
     x = 1;
     CHECK(set_states(c, &x) == 0);
+    release(c);
+    return 0;
+}
+"#;
+
+const HOMOTOPY_DRIVER: &str = r#"
+#include <math.h>
+#include <stdio.h>
+@ABI@
+#define CHECK(c) do { if (!(c)) { printf("failed at %d\n", __LINE__); return 1; } } while (0)
+int main(void) {
+    Instance c = instantiate("@IDENTITY@");
+    CHECK(c != NULL);
+    for (int run = 0; run < 2; ++run) {
+        CHECK(initialize(c));
+        double s = -1, derivative = 0;
+        CHECK(states(c, &s) == 0 && s == 0);
+        /* der(s) = x, x the root the path reaches */
+        CHECK(derivatives(c, &derivative) == 0 && fabs(derivative - 2.1149075414767555) < 1e-9);
+        s = 0;
+        CHECK(set_states(c, &s) == 0);
+        CHECK(reset(c) == 0);
+    }
     release(c);
     return 0;
 }

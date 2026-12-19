@@ -115,15 +115,19 @@ fn constant_initialization_row_is_settled_without_declaration_seed_isolation() {
         .expect("a constant row reads no declaration seed");
 }
 
+/// The C initialization walks the homotopy continuation (λ from 0 to 1), as
+/// the runtime's initialization does.
 #[test]
-fn homotopy_initialization_is_refused() {
-    assert_refused(
-        "C initialization cannot run the homotopy continuation",
-        |model| {
-            one_initial_row(model, SETTLED);
-            model.problem.solve_layout.initial_homotopy_parameter_index = Some(0);
-        },
-    );
+fn homotopy_initialization_is_admitted() {
+    let (mut model, input) = super::max_step_duration_local::delay_bearing_model_with_one_run();
+    model.problem.events.delays = SolveDelayPartition::default();
+    one_initial_row(&mut model, SETTLED);
+    model.problem.solve_layout.initial_homotopy_parameter_index = Some(0);
+    FmiComponent::construct(model, vec![input])
+        .expect("the fixture is a checked component")
+        .into_codegen_view()
+        .try_c()
+        .expect("the C initialization runs the homotopy continuation");
 }
 
 /// An initialization residual beside a delay: `delay(u, ...) = u` while
