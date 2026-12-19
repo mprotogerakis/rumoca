@@ -245,10 +245,15 @@ pub(super) fn validate(model: &SolveModel) -> Result<ScalarEventProfile, &'stati
         .problem
         .discrete
         .pre_modes
-        .iter()
-        .any(|mode| *mode != DiscreteEventPreMode::FollowCurrent)
+        .contains(&DiscreteEventPreMode::EventEntry)
     {
-        return Err("the C profile executes only discrete rows whose pre follows the current pass");
+        // The event passes read `pre` from the event entry in the first pass
+        // and from the pass before after that: the `Fixed` and `FollowCurrent`
+        // rows' reads. A row that reads the event entry in every pass is not
+        // executed.
+        return Err(
+            "the C profile cannot execute discrete rows that read pre at the event entry in every pass",
+        );
     }
     // The FMI event initializer executes the issued seed rows before any tick.
     let parameter_copies = parameter_copies::ParameterCopies::derive(&model.problem)?;
