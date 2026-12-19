@@ -143,6 +143,19 @@ equation
   end when;
 end InitialOutsideWhen;
 
+model EdgeOutsideWhen
+  Real x(start = 0, fixed = true);
+  Boolean b = x > 0.45;
+  Boolean on(start = false, fixed = true);
+  Integer n(start = 0, fixed = true);
+equation
+  der(x) = 1;
+  on = edge(b) or pre(on);
+  when edge(b) then
+    n = pre(n) + 1;
+  end when;
+end EdgeOutsideWhen;
+
 model AssertOnTime
   Real x(start = 0, fixed = true);
 equation
@@ -497,6 +510,21 @@ fn packaged_fmi_authored_initial_holds_at_the_initial_event_only() {
         case("InitialInWhenList", &["x", "held"]),
         case("InitialOutsideWhen", &["x", "k", "n"]),
     ]);
+}
+
+/// A discrete equation outside a `when` that reads `pre()` (`edge(b)`, a
+/// latch on its own `pre`) reads the event entry in the first pass of an
+/// event iteration and the pass before it after that, as every row does.
+#[test]
+fn packaged_fmi_discrete_rows_reading_pre_match_the_simulation() {
+    assert_cases_agree(&[Case {
+        model: "EdgeOutsideWhen",
+        variables: &["x", "on", "n"],
+        stop: 1.0,
+        interval: 0.2,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
 }
 
 /// An assertion whose predicate reads time or a state is admitted through the

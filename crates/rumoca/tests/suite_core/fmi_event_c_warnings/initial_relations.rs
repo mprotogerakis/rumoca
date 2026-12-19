@@ -163,6 +163,25 @@ static int derivatives(Instance c, double* dx) { return fmi3GetContinuousStateDe
 #define release fmi3FreeInstance
 "#;
 
+/// `edge(b)` and a latch on its own `pre` outside a `when` are discrete rows
+/// whose `pre` the event passes advance (`Fixed`): the C profile executes them.
+#[test]
+fn fmi_targets_admit_discrete_rows_that_read_pre() {
+    let result = rumoca::Compiler::new()
+        .model("EdgeLatch")
+        .compile_str(
+            "model EdgeLatch\n Real x(start=0, fixed=true);\n Boolean b = x > 0.5;\n\
+             Boolean on(start=false, fixed=true);\n equation\n der(x) = 1;\n\
+             on = edge(b) or pre(on);\n end EdgeLatch;",
+            "EdgeLatch.mo",
+        )
+        .unwrap();
+    for target in ["fmi2", "fmi3"] {
+        let rendered = rumoca::render_target_files(&result, "EdgeLatch", target, None);
+        assert!(rendered.is_ok(), "{target}: {:?}", rendered.err());
+    }
+}
+
 #[test]
 fn fmi_targets_admit_exact_integer_relation_initialization() {
     let result = rumoca::Compiler::new()
