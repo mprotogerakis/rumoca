@@ -75,6 +75,18 @@ equation
   end when;
 end DynamicDeadline;
 
+model StartedLocal
+  Real x(start = 1, fixed = true);
+  discrete Real held(start = 2, fixed = true);
+  Real y;
+equation
+  der(x) = -held * x;
+  y = 2 * x;
+  when x < 0.5 then
+    held = 3;
+  end when;
+end StartedLocal;
+
 model RelationSwitch
   Real x(start = 1.0, fixed = true);
   Boolean low;

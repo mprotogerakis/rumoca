@@ -17,6 +17,14 @@ fn generated_fmi_c_authored_initial_holds_at_the_initial_event_only() {
     run_driver("AuthoredInitial", AUTHORED_DRIVER);
 }
 
+/// FMI 2.0.4 and 3.0 let an importer set every variable with a start value
+/// before initialization (Simulink sets them all): a discrete local's start is
+/// set and initialization starts from it; a variable it calculates is refused.
+#[test]
+fn generated_fmi_c_admits_a_start_set_before_initialization() {
+    run_driver("StartedLocal", STARTED_DRIVER);
+}
+
 /// Compile `driver` against the rendered FMI 2 and FMI 3 sources of `model`
 /// and run it.
 fn run_driver(model: &str, driver: &str) {
@@ -35,6 +43,8 @@ fn run_driver(model: &str, driver: &str) {
         let identifier =
             pulse_lifecycle::xml_attribute(&xml, b"ModelExchange", b"modelIdentifier", None);
         let driver = driver
+            .replace("@VR_HELD@", &value_reference(&xml, "held"))
+            .replace("@VR_Y@", &value_reference(&xml, "y"))
             .replace("@ABI@", if target == "fmi2" { FMI2 } else { FMI3 })
             .replace("@IDENTITY@", &identity)
             .replace("@IDENTIFIER@", &identifier);
@@ -112,6 +122,48 @@ int main(void) {
         CHECK(derivatives(c, &derivative) == 0 && derivative == -4);
         CHECK(reset(c) == 0);
     }
+    release(c);
+    return 0;
+}
+"#;
+
+/// A variable's value reference in a rendered model description, FMI 2's or 3's.
+fn value_reference(xml: &str, name: &str) -> String {
+    let Some(at) = xml.find(&format!(" name=\"{name}\" ")) else {
+        return "4294967295".into();
+    };
+    let rest = &xml[at..];
+    let start = rest.find("valueReference=\"").expect("a value reference") + 16;
+    rest[start..]
+        .split('"')
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+const STARTED_DRIVER: &str = r#"
+#include <stdio.h>
+@ABI@
+#define CHECK(c) do { if (!(c)) { printf("failed at %d\n", __LINE__); return 1; } } while (0)
+#ifdef fmi2Version
+static int set_real(Instance c, unsigned vr, double v) { fmi2ValueReference r = vr; return fmi2SetReal(c, &r, 1, &v); }
+#else
+static int set_real(Instance c, unsigned vr, double v) { fmi3ValueReference r = vr; return fmi3SetFloat64(c, &r, 1, &v, 1); }
+#endif
+int main(void) {
+    Instance c = instantiate("@IDENTITY@");
+    CHECK(c != NULL);
+    /* initial = exact: its start, set before initialization */
+    CHECK(set_real(c, @VR_HELD@, 4.0) == 0);
+    /* initial = calculated: not the importer's to set */
+    CHECK(set_real(c, @VR_Y@, 1.0) != 0);
+    CHECK(initialize(c));
+    double x = -1, derivative = 0;
+    CHECK(states(c, &x) == 0 && x == 1);
+    /* der(x) = -held * x from the start the importer set */
+    CHECK(derivatives(c, &derivative) == 0 && derivative == -4);
+    x = 1;
+    CHECK(set_states(c, &x) == 0);
     release(c);
     return 0;
 }
