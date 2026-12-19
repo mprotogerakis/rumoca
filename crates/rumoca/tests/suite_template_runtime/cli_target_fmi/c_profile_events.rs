@@ -254,6 +254,20 @@ equation
   end when;
 end DiscreteStarts;
 
+model HeldInit
+  parameter Real pv0(fixed = false);
+  Real x(start = 10, fixed = true);
+  Real y = x + pv0;
+  Boolean on = y < 30;
+  Real pv = x + (if on then 5 else 0);
+  Real o = if on then 1 else 0;
+  Real p0 = pv0;
+equation
+  der(x) = if on then 1 else -1;
+initial equation
+  pv0 = pv;
+end HeldInit;
+
 model HomotopyRoot
   Real x(start = -2);
   Real s(start = 0, fixed = true);
@@ -736,6 +750,22 @@ fn packaged_fmi_discrete_starts_match_the_simulation() {
         case("DiscreteStarts", &["x", "o", "p", "c", "w"]),
         case("DelayedSwitch", &["x", "u", "o"]),
     ]);
+}
+
+/// MLS §8.6 mixed initialization: the projected `pv0` reads the switch `on`
+/// through `pv`, and `on` reads `pv0`. Held at its start (false) the
+/// projection gives `pv0 = 10` (`p0` publishes it); alternated with the switch to their fixed
+/// point it gives `pv0 = 15`, as the simulation does.
+#[test]
+fn packaged_fmi_initialization_iterates_held_discretes_like_the_simulation() {
+    assert_cases_agree(&[Case {
+        model: "HeldInit",
+        variables: &["x", "o", "p0"],
+        stop: 4.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
 }
 
 /// An assertion whose predicate reads time or a state is admitted through the

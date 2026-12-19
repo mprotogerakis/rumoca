@@ -405,9 +405,6 @@ fn validate_projection(
     certifies_state_manifold: bool,
 ) -> Result<(), &'static str> {
     let init = &problem.initialization;
-    if init.projection_plan().iterates_discretes {
-        return Err("C initialization cannot alternate the projection with held discretes");
-    }
     let rows = init
         .residual()
         .len()
