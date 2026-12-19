@@ -2951,10 +2951,13 @@ static {{ prefix }}Status rmc_refresh_trial_derivative(ModelInstance* m, size_t 
 {%- endif %}
     m->p[{{ target.P.index }}] = binding_output[{{ row }}];
 {%- endfor %}
-{%- if execution.state_start_rows|length > 0 %}
+{%- if execution.state_start_rows|length > 0 or execution.discrete_start_rows|length > 0 %}
     if (initializing) {
 {%- for row in execution.state_start_rows %}{% set target = targets[row] %}
         m->y[{{ target.Y.index }}] = binding_output[{{ row }}];
+{%- endfor %}
+{%- for row in execution.discrete_start_rows %}{% set target = targets[row] %}
+        m->p[{{ target.P.index }}] = binding_output[{{ row }}];
 {%- endfor %}
     }
 {%- endif %}

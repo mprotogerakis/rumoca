@@ -58,7 +58,10 @@ algebraic (over state and parameter seeds) are evaluated on the instance
 coordinates, with each one-row block's isolation of its unknown and the
 residual's partial forward Jacobian, as the runtime does. A model with
 `homotopy` walks the continuation from the simplified system to the actual
-one around this initialization, as the runtime does. A row reading an
+one around this initialization, as the runtime does. An initial equation or
+algorithm that starts a discrete a `when` owns, or a `pre` value
+(`pre(y) = y_start`), is written while initializing only, after the inputs and
+at the start time; a later parameter refresh leaves it. A row reading an
 algebraic without such a role and retained state-manifold rows are refused.
 A lane target that emits `manifold_kernel` admits the manifold rows: its
 `rmc_initialize` certifies the settled states on the manifold, as the linked
@@ -74,7 +77,8 @@ periodic clocks through the event iteration of SPEC_0044 ME-EVENT-002, and
 delays (MLS 3.7 §3.7.2.1): each keeps its source's accepted history in the
 instance (an FMU state copies it), and a jump the source makes at an event
 arrives the delay time later as a time event (the delay time of the latest
-evaluation: exact for a delay time that follows parameters). Stages a Co-Simulation substep evaluates at a time event's
+evaluation: exact for a delay time that follows parameters); while
+initializing a delayed value is its source. Stages a Co-Simulation substep evaluates at a time event's
 instant read its left limit. It rejects terminal events, external
 calls/tables, and random operations. A derivative inside a matrix
 product (`J * der(w) = f`) lowers to a Solve IR `LinSolve` that the state
