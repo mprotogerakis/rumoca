@@ -34,6 +34,20 @@ equation
   end when;
 end AuthoredInitial;
 
+model Jitter
+  Real x(start = 0, fixed = true);
+  Real y(start = 1);
+  Real z(start = 1);
+  Integer n(start = 0, fixed = true);
+equation
+  der(x) = 1;
+  y ^ 3 + y + 0.1 * z = 2 + x;
+  z ^ 3 + 2 * z - 0.3 * y = 1 + 0.5 * x;
+  when x > 0.45 then
+    n = pre(n) + 1;
+  end when;
+end Jitter;
+
 model RelationSwitch
   Real x(start = 1.0, fixed = true);
   Boolean low;
@@ -177,6 +191,34 @@ fn generated_state_event_c_compiles_without_warnings_when_optimized() {
             .flat_map(|level| units.iter().map(move |unit| (level, unit)))
         {
             assert_warning_free(&sources, target, unit, level, &object);
+        }
+    }
+}
+
+/// An importer that defines no tolerance leaves `m->tolerance` at 0. The event
+/// iteration's change tests then compare at the projection's own convergence
+/// tolerance, not bitwise: a projection of a torn fluid network moves its
+/// coordinates by a few ulps on every pass, and a bitwise test never settles.
+#[test]
+fn event_change_tests_default_to_the_projection_tolerance() {
+    let work = tempfile::tempdir().expect("a work directory");
+    for target in ["fmi2", "fmi3"] {
+        let (sources, _) = render(work.path(), "Jitter", target);
+        let model_c = std::fs::read_to_string(sources.join("model.c")).expect("read model.c");
+        assert!(
+            model_c.contains("#define RMC_TOL"),
+            "{target} projects its algebraics"
+        );
+        assert!(model_c.contains("static double rmc_change_tolerance("));
+        for line in model_c
+            .lines()
+            .filter(|line| line.contains("rmc_value_changed("))
+        {
+            assert!(
+                line.contains("static bool rmc_value_changed(")
+                    || line.contains("rmc_change_tolerance(m)"),
+                "{target}: a change test reads the raw importer tolerance: {line}"
+            );
         }
     }
 }
