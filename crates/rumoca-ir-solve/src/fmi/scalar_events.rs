@@ -539,10 +539,53 @@ fn admitted_clock_literals(
     if !seeds_before_initial_event {
         return Err(refusal);
     }
-    problem
+    let literals = problem
         .seeded_clock_literals()
-        .map_err(|_| "the clock partition order is not checked")?
-        .ok_or(refusal)
+        .map_err(|_| "the clock partition order is not checked")?;
+    match literals {
+        Some(literals) => Ok(literals),
+        None if intermediates_settle_with_the_event(problem) => Ok(Vec::new()),
+        None => Err(refusal),
+    }
+}
+
+/// Whether every clock intermediate refreshes a value the event settle
+/// computes anyway: an algebraic the settle's projection refreshes, or a
+/// parameter a discrete row, runtime assignment or guarded assignment owns.
+///
+/// The runtime runs a tick's producers in their issued order and refreshes the
+/// intermediates between them (SOLVE-C57). The C settle reaches the same values
+/// as its fixed point: with intermediates the partition is not single-pass, so
+/// the clocked owners run in every settle pass, beside the rows and the
+/// projection, until nothing changes; a later producer then reads its earlier
+/// producer's value of this tick through the intermediate.
+fn intermediates_settle_with_the_event(problem: &SolveProblem) -> bool {
+    let discrete = &problem.discrete;
+    let settle = discrete.event_iteration_plan.schedule.settle_pass();
+    let projects = settle.contains(&crate::SettleStep::AlgebraicProjection);
+    if !settle.contains(&crate::SettleStep::DiscreteOwners) || problem.single_pass_clock_partition()
+    {
+        return false;
+    }
+    let owned = |index: usize| {
+        let at = |slot: &ScalarSlot| matches!(slot, ScalarSlot::P { index: owner, .. } if *owner == index);
+        discrete.update_targets.iter().any(at)
+            || discrete.runtime_assignment_targets.iter().any(at)
+            || discrete.guarded_assignments.iter().any(|owner| {
+                owner.target_ranges().iter().any(|range| {
+                    matches!(range.base(), ScalarSlot::P { index: base, .. }
+                        if (base..base + range.count()).contains(&index))
+                })
+            })
+    };
+    discrete
+        .clock_partition_intermediate_targets
+        .iter()
+        .all(|target| match *target {
+            ScalarSlot::Y { .. } => projects,
+            ScalarSlot::P { index, .. } => owned(index),
+            ScalarSlot::Time | ScalarSlot::Constant(_) => false,
+        })
 }
 
 fn refuse_unsupported_owners(problem: &SolveProblem) -> Result<(), &'static str> {

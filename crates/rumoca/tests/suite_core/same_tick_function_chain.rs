@@ -109,6 +109,10 @@ fn nested_sampled_input_reads_the_current_external_value() {
     }
 }
 
+/// A computed discrete input (`not enabled`) has no seeded literal: a target
+/// without a tick refresh refuses it. The C export admits it: a discrete row
+/// owns the intermediate, so its event settle reruns the clocked owner with
+/// the refreshed value until both agree.
 #[test]
 fn a_computed_discrete_input_still_requires_its_tick_refresh() {
     let compiled = nested_input_source(
@@ -123,7 +127,7 @@ fn a_computed_discrete_input_still_requires_its_tick_refresh() {
             .unwrap()
             .into_codegen_view()
             .try_c()
-            .is_err()
+            .is_ok()
     );
 }
 

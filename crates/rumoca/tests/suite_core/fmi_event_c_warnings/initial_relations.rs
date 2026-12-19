@@ -182,6 +182,26 @@ fn fmi_targets_admit_discrete_rows_that_read_pre() {
     }
 }
 
+/// A clocked producer reads another's value of the same tick through an alias
+/// that a discrete row owns: the C settle reaches the ordered schedule's value.
+#[test]
+fn fmi_targets_admit_computed_clock_intermediates() {
+    let result = rumoca::Compiler::new()
+        .model("SameTickAlias")
+        .compile_str(
+            "model SameTickAlias\n discrete Integer a(start=0, fixed=true);\n Integer alias;\n\
+             discrete Integer b(start=0, fixed=true);\n equation\n\
+             when sample(0, 0.1) then a = pre(a) + 1; end when;\n alias = a;\n\
+             when sample(0, 0.1) then b = 10 * alias; end when;\n end SameTickAlias;",
+            "SameTickAlias.mo",
+        )
+        .unwrap();
+    for target in ["fmi2", "fmi3"] {
+        let rendered = rumoca::render_target_files(&result, "SameTickAlias", target, None);
+        assert!(rendered.is_ok(), "{target}: {:?}", rendered.err());
+    }
+}
+
 #[test]
 fn fmi_targets_admit_exact_integer_relation_initialization() {
     let result = rumoca::Compiler::new()
