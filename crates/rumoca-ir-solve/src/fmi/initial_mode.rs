@@ -10,8 +10,22 @@ use crate::{
     SolveVisitor,
 };
 
+const UNGUARDED: &str = "the C profile cannot execute mode reads outside checked relation or sampled assignment regions (including authored initial()) yet";
+
 pub(super) fn validate(model: &SolveModel) -> Result<(), &'static str> {
-    admit(
+    if reads_beyond_guards(model)? {
+        return Err(UNGUARDED);
+    }
+    Ok(())
+}
+
+/// Whether the model reads the initialization-mode flag outside the checked
+/// relation and sampled assignment regions, as an authored `initial()` does.
+/// Such reads are exact only where the event iteration seeds the condition
+/// memories with the flag cleared and settles the initial event once more
+/// after clearing it (the scalar event profile's `initial_reads`).
+pub(super) fn reads_beyond_guards(model: &SolveModel) -> Result<bool, &'static str> {
+    count(
         &model.problem,
         &model.artifacts,
         &model.pure_calls,
@@ -39,8 +53,22 @@ fn admit(
     calls: &SolvePureCallTable,
     visit: impl FnOnce(&mut ModeReads<'_>) -> Result<(), std::convert::Infallible>,
 ) -> Result<(), &'static str> {
+    if count(problem, artifacts, calls, visit)? {
+        return Err(UNGUARDED);
+    }
+    Ok(())
+}
+
+/// Whether some read of the mode flag lies outside the checked regions; an
+/// error when a read cannot be bounded at all.
+fn count(
+    problem: &SolveProblem,
+    artifacts: &SolveArtifacts,
+    calls: &SolvePureCallTable,
+    visit: impl FnOnce(&mut ModeReads<'_>) -> Result<(), std::convert::Infallible>,
+) -> Result<bool, &'static str> {
     let Some(flag) = problem.solve_layout.initial_event_parameter_index else {
-        return Ok(());
+        return Ok(false);
     };
     let mut reads = ModeReads {
         model: Some((problem, artifacts)),
@@ -60,12 +88,7 @@ fn admit(
     if reads.unknown {
         return Err("the C profile cannot prove compact reads independent of initialization mode");
     }
-    if reads.total != reads.guards {
-        return Err(
-            "the C profile cannot execute mode reads outside checked relation or sampled assignment regions (including authored initial()) yet",
-        );
-    }
-    Ok(())
+    Ok(reads.total != reads.guards)
 }
 
 struct ModeReads<'a> {

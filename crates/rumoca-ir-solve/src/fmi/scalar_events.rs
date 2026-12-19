@@ -32,6 +32,11 @@ use crate::{
 pub struct ScalarEventProfile {
     /// Per root output: whether and how it is evaluated in Event Mode.
     roots: Vec<ScalarEventRoot>,
+    /// Whether a row reads `initial()` outside the checked relation regions:
+    /// initialization then seeds the condition memories with the flag
+    /// cleared, and the initial event settles once more after clearing it
+    /// (MLS §8.6, the runtime's post-initial event update).
+    initial_reads: bool,
     has_quotient_memory: bool,
     /// Discrete equation rows seeded before the first algebraic refresh, in
     /// issued dependency order (initial_seed_rows.rs), with their P targets.
@@ -172,6 +177,15 @@ fn seed_rows(problem: &SolveProblem) -> Result<Vec<crate::InitialSeedRow>, &'sta
     Ok(rows)
 }
 
+impl ScalarEventProfile {
+    /// The profile of a model whose rows read `initial()` outside the checked
+    /// relation regions (`initial_mode::reads_beyond_guards`).
+    pub(super) fn reading_initial(mut self, reads: bool) -> Self {
+        self.initial_reads = reads;
+        self
+    }
+}
+
 pub(super) fn validate(model: &SolveModel) -> Result<ScalarEventProfile, &'static str> {
     if model
         .problem
@@ -241,6 +255,7 @@ fn scalar_event_profile_inner(
     let guarded_clocks = guarded_clocks(discrete, problem.clocks.periodic_event_schedules.len())?;
     let repeatable_guarded_rhs = repeatable_guarded_rhs(problem);
     Ok(ScalarEventProfile {
+        initial_reads: false,
         has_quotient_memory: discrete
             .row_roles
             .iter()
