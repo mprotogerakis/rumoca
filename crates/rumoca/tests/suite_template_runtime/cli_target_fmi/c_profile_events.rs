@@ -170,6 +170,20 @@ equation
   seen = pre(held);
 end ArrayLatch;
 
+model SameTickAlias
+  discrete Integer a(start = 0, fixed = true);
+  Integer alias;
+  discrete Integer b(start = 0, fixed = true);
+equation
+  when sample(0, 0.1) then
+    a = pre(a) + 1;
+  end when;
+  alias = a;
+  when sample(0, 0.1) then
+    b = 10 * alias;
+  end when;
+end SameTickAlias;
+
 model AssertOnTime
   Real x(start = 0, fixed = true);
 equation
@@ -559,6 +573,21 @@ fn packaged_fmi_whole_array_discrete_equations_match_the_simulation() {
         ],
         stop: 1.0,
         interval: 0.2,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
+}
+
+/// A clocked producer that reads another's value of the same tick through an
+/// alias sees this tick's value, as the ordered schedule of the simulation
+/// gives it.
+#[test]
+fn packaged_fmi_same_tick_reads_through_an_alias_match_the_simulation() {
+    assert_cases_agree(&[Case {
+        model: "SameTickAlias",
+        variables: &["a", "alias", "b"],
+        stop: 1.0,
+        interval: 0.25,
         input: &[],
         reference: Reference::Simulation,
     }]);
