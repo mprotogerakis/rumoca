@@ -184,6 +184,19 @@ equation
   end when;
 end SameTickAlias;
 
+model DynamicDeadline
+  parameter Real wait = 0.3;
+  Real x(start = 0, fixed = true);
+  discrete Real entered(start = 0, fixed = true);
+  Integer n(start = 0, fixed = true);
+equation
+  der(x) = 1;
+  when time >= entered + wait then
+    entered = time;
+    n = pre(n) + 1;
+  end when;
+end DynamicDeadline;
+
 model AssertOnTime
   Real x(start = 0, fixed = true);
 equation
@@ -586,6 +599,21 @@ fn packaged_fmi_same_tick_reads_through_an_alias_match_the_simulation() {
     assert_cases_agree(&[Case {
         model: "SameTickAlias",
         variables: &["a", "alias", "b"],
+        stop: 1.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
+}
+
+/// A time event whose instant each event moves (`time >= entered + wait`) is
+/// announced as `nextEventTime` and ends a Co-Simulation step, as a static
+/// instant is.
+#[test]
+fn packaged_fmi_dynamic_time_events_match_the_simulation() {
+    assert_cases_agree(&[Case {
+        model: "DynamicDeadline",
+        variables: &["entered", "n"],
         stop: 1.0,
         interval: 0.25,
         input: &[],

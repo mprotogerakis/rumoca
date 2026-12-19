@@ -62,6 +62,19 @@ equation
   end when;
 end SameTickAlias;
 
+model DynamicDeadline
+  parameter Real wait = 0.3;
+  Real x(start = 0, fixed = true);
+  discrete Real entered(start = 0, fixed = true);
+  Integer n(start = 0, fixed = true);
+equation
+  der(x) = 1;
+  when time >= entered + wait then
+    entered = time;
+    n = pre(n) + 1;
+  end when;
+end DynamicDeadline;
+
 model RelationSwitch
   Real x(start = 1.0, fixed = true);
   Boolean low;
@@ -202,6 +215,8 @@ fn generated_state_event_c_compiles_without_warnings_when_optimized() {
         ("SameTickAlias", "fmi3"),
         ("Jitter", "fmi2"),
         ("Jitter", "fmi3"),
+        ("DynamicDeadline", "fmi2"),
+        ("DynamicDeadline", "fmi3"),
     ] {
         let (sources, units) = render(work.path(), model, target);
         for (level, unit) in ["-O2", "-O3"]
