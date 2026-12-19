@@ -48,6 +48,20 @@ equation
   end when;
 end Jitter;
 
+model SameTickAlias
+  discrete Integer a(start = 0, fixed = true);
+  Integer alias;
+  discrete Integer b(start = 0, fixed = true);
+equation
+  when sample(0, 0.1) then
+    a = pre(a) + 1;
+  end when;
+  alias = a;
+  when sample(0, 0.1) then
+    b = 10 * alias;
+  end when;
+end SameTickAlias;
+
 model RelationSwitch
   Real x(start = 1.0, fixed = true);
   Boolean low;
@@ -184,6 +198,10 @@ fn generated_state_event_c_compiles_without_warnings_when_optimized() {
         ("StateAndTimeEvents", "fmi3"),
         ("AuthoredInitial", "fmi2"),
         ("AuthoredInitial", "fmi3"),
+        ("SameTickAlias", "fmi2"),
+        ("SameTickAlias", "fmi3"),
+        ("Jitter", "fmi2"),
+        ("Jitter", "fmi3"),
     ] {
         let (sources, units) = render(work.path(), model, target);
         for (level, unit) in ["-O2", "-O3"]
