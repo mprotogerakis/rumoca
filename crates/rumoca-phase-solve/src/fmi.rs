@@ -12,6 +12,8 @@ use rumoca_ir_solve::{SolveVariableStorageRole, SolveVariableValueKind};
 
 use crate::{SolveModelLoweringError, lower_solve_model};
 
+mod scalar_discrete;
+
 #[derive(Debug, thiserror::Error)]
 pub enum FmiLoweringError {
     #[error("unsupported FMI scalar type `{kind:?}` for `{variable}`")]
@@ -74,10 +76,29 @@ pub fn lower_to_fmi_component(
 pub fn finish_fmi_component(
     lowered: crate::LoweredSolveModel<'_>,
 ) -> Result<FmiComponent, FmiLoweringError> {
+    finish(lowered, false)
+}
+
+/// As [`finish_fmi_component`], for the generated scalar C kernel, which
+/// executes scalar discrete rows only: each structured B.1c owner is taken over
+/// as the scalar rows of its adapter (`scalar_discrete`).
+pub fn finish_fmi_c_component(
+    lowered: crate::LoweredSolveModel<'_>,
+) -> Result<FmiComponent, FmiLoweringError> {
+    finish(lowered, true)
+}
+
+fn finish(
+    lowered: crate::LoweredSolveModel<'_>,
+    scalar_rows: bool,
+) -> Result<FmiComponent, FmiLoweringError> {
     let inputs = lowered
         .prepared_dae()
         .inspect(|view| lower_variables(view, &lowered.input_initializations))?;
-    let solve = lowered.into_model();
+    let mut solve = lowered.into_model();
+    if scalar_rows {
+        scalar_discrete::absorb_structured_rows(&mut solve);
+    }
     FmiComponent::construct(solve, inputs).map_err(Into::into)
 }
 
@@ -89,7 +110,7 @@ pub fn finish_fmi_component_with_dae_mode(
     lowered: crate::LoweredSolveModel<'_>,
 ) -> Result<FmiComponent, FmiLoweringError> {
     let dae_mode = lowered.fmi_dae_mode();
-    finish_fmi_component(lowered).map(|component| component.with_dae_mode(dae_mode))
+    finish_fmi_c_component(lowered).map(|component| component.with_dae_mode(dae_mode))
 }
 
 fn lower_variables(

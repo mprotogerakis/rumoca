@@ -156,6 +156,20 @@ equation
   end when;
 end EdgeOutsideWhen;
 
+model ArrayLatch
+  Real x(start = 0, fixed = true);
+  Boolean on[3];
+  Boolean held[3](each start = false, each fixed = true);
+  Boolean seen[3];
+equation
+  der(x) = 1;
+  on = {x > 0.25, x > 0.45, x > 0.65};
+  for i in 1:3 loop
+    held[i] = on[i] or pre(held[i]);
+  end for;
+  seen = pre(held);
+end ArrayLatch;
+
 model AssertOnTime
   Real x(start = 0, fixed = true);
 equation
@@ -520,6 +534,23 @@ fn packaged_fmi_discrete_rows_reading_pre_match_the_simulation() {
     assert_cases_agree(&[Case {
         model: "EdgeOutsideWhen",
         variables: &["x", "on", "n"],
+        stop: 1.0,
+        interval: 0.2,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
+}
+
+/// A discrete equation over a whole array (an array equation, a `for` over
+/// every element) runs as one scalar row per element in the generated C, as
+/// the simulation's scalar adapter runs it.
+#[test]
+fn packaged_fmi_whole_array_discrete_equations_match_the_simulation() {
+    assert_cases_agree(&[Case {
+        model: "ArrayLatch",
+        variables: &[
+            "x", "held[1]", "held[2]", "held[3]", "seen[1]", "seen[2]", "seen[3]",
+        ],
         stop: 1.0,
         interval: 0.2,
         input: &[],
