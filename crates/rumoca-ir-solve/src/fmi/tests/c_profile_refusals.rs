@@ -432,18 +432,28 @@ fn a_parameter_read_only_inside_a_nested_program_stays_settable() {
     );
 }
 
+/// The FMI component alternates a projection that holds discretes with its
+/// event iteration's discrete assignments; a lane target, which has no event
+/// iteration, refuses it.
 #[test]
-fn a_projection_holding_discretes_is_refused() {
-    assert_refused(
-        "C initialization cannot alternate the projection with held discretes",
-        |model| {
-            let mut initialization = model.problem.initialization.clone().into_input();
-            initialization.projection_plan.iterates_discretes = true;
-            model.problem.initialization =
-                crate::InitializationSolveSystem::construct(initialization)
-                    .expect("the flag does not change the checked shape");
-        },
+fn a_projection_holding_discretes_is_admitted_with_an_event_iteration_only() {
+    let (mut model, input) = super::max_step_duration_local::delay_bearing_model_with_one_run();
+    model.problem.events.delays = SolveDelayPartition::default();
+    let mut initialization = model.problem.initialization.clone().into_input();
+    initialization.projection_plan.iterates_discretes = true;
+    model.problem.initialization = crate::InitializationSolveSystem::construct(initialization)
+        .expect("the flag does not change the checked shape");
+    let refused = crate::fmi::SolveBindingExecution::checked(&model)
+        .expect_err("a lane target has no event iteration");
+    assert!(
+        refused.contains("C initialization cannot alternate the projection with held discretes"),
+        "{refused}"
     );
+    FmiComponent::construct(model, vec![input])
+        .expect("the fixture is a checked component")
+        .into_codegen_view()
+        .try_c()
+        .expect("the FMI component iterates the held discretes");
 }
 
 /// A model whose only event is the tick of one periodic clock.

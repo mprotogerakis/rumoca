@@ -61,7 +61,11 @@ residual's partial forward Jacobian, as the runtime does. A model with
 one around this initialization, as the runtime does. An initial equation or
 algorithm that starts a discrete a `when` owns, or a `pre` value
 (`pre(y) = y_start`), is written while initializing only, after the inputs and
-at the start time; a later parameter refresh leaves it. A row reading an
+at the start time; a later parameter refresh leaves it. When a projected row
+holds a discrete at its value, the projection alternates with the event
+iteration's discrete assignments until no discrete moves, as the runtime's
+mixed initialization does (a lane target, which has no event iteration,
+refuses it). A row reading an
 algebraic without such a role and retained state-manifold rows are refused.
 A lane target that emits `manifold_kernel` admits the manifold rows: its
 `rmc_initialize` certifies the settled states on the manifold, as the linked

@@ -237,6 +237,7 @@ pub(super) fn initialization_value(
             nominal_indices => nominal_indices,
             nominal_values => nominal_values,
             delays => delays,
+            iterates_discretes => problem.initialization.projection_plan().iterates_discretes,
         },
         doubles,
     ))

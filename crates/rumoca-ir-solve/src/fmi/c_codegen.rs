@@ -185,6 +185,18 @@ pub(super) fn admit_kernel(
     validate_initial_values(model)?;
     if let Some(metadata) = metadata {
         validate_variables(metadata)?;
+    } else if model
+        .problem
+        .initialization
+        .projection_plan()
+        .iterates_discretes
+    {
+        // The FMI component alternates the projection with its event
+        // iteration's discrete assignments (`rmc_init_held`); a lane target
+        // has no event iteration to alternate with.
+        return Err(FmiCCodegenError(
+            "C initialization cannot alternate the projection with held discretes",
+        ));
     }
     refuse_recursive_groups(&model.pure_calls)?;
     typed_capabilities::admit(&model.pure_calls)?;

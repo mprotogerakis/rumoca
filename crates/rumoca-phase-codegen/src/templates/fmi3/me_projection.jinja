@@ -3962,6 +3962,27 @@ RMC_COLD {{ q }} int rmc_init_delays(ModelInstance* m) {
    pass first holds each delayed value at its source, and refreshes it again
    after the projection: a moved value sends the pass round again, as a
    changed binding does.{% endif %} */
+{%- if init.iterates_discretes %}
+static {{ prefix }}Status settle_values(ModelInstance* m);
+static {{ prefix }}Status rmc_relation_refresh(ModelInstance* m, bool algebraic_only, bool* changed);
+static {{ prefix }}Status rmc_runtime_assignments(ModelInstance* m, bool* changed);
+/* projection/homotopy.rs project_with_discrete_iteration: a projected row
+   held a discrete at its value, so the discretes follow the projected values
+   (initial_projection.rs project_initial_variables' dependents: the
+   algebraics refreshed, the relation memories, the runtime assignments) and
+   the caller projects again until none moves. -1 error, 0 settled, 1 a
+   discrete moved */
+RMC_COLD static int rmc_init_held(ModelInstance* m) {
+    double* before = rmc_instance_allocate(m, P_LEN, sizeof(double));
+    if (!before) return -1;
+    memcpy(before, m->p, P_LEN * sizeof(double));
+    bool changed = false;
+    int result = settle_values(m) != {{ prefix }}OK || rmc_relation_refresh(m, false, &changed) != {{ prefix }}OK
+        || rmc_runtime_assignments(m, &changed) != {{ prefix }}OK ? -1 : memcmp(before, m->p, P_LEN * sizeof(double)) != 0;
+    rmc_instance_free(m, before);
+    return result;
+}
+{%- endif %}
 RMC_COLD {{ q }} {{ prefix }}Status rmc_initialize(ModelInstance* m, double tolerance) {
     {{ prefix }}Status status = {{ prefix }}Error;
     if (m->rmc_fatal) return status;
@@ -3973,6 +3994,11 @@ RMC_COLD {{ q }} {{ prefix }}Status rmc_initialize(ModelInstance* m, double tole
         if (rmc_apply_updates(m, true) < 0) break;
         m->parameters_dirty = false;
         if (rmc_init_project(m) != 0) break;
+{%- if init.iterates_discretes %}
+        int held = rmc_init_held(m);
+        if (held < 0) break;
+        if (held > 0) continue;
+{%- endif %}
 {%- if delays.count > 0 %}
         int delayed = rmc_init_delays(m);
         if (delayed < 0) break;
