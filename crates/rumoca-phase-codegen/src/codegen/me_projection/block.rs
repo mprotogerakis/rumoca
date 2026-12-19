@@ -932,6 +932,25 @@ fn lane_seed_positions(
 ) -> Vec<usize> {
     let lanes = colors.len();
     let mut read = std::collections::BTreeSet::new();
+    collect_lane_seed_reads(operations, &mut read);
+    read.into_iter()
+        .filter(|position| {
+            application.colors()[colors[position % lanes]]
+                .seed_indices()
+                .contains(&(position / lanes))
+        })
+        .collect()
+}
+
+/// The lane seed positions `operations` reads, its nested programs' included:
+/// a fold's regions and each arm of a function conditional read the same lane
+/// seeds (the lane plan's `collect_seed_reads`). A seed read only inside an
+/// arm, as the unknown of an if-equation branch that calls a checked
+/// function, would otherwise stay unset and its Jacobian entry zero.
+fn collect_lane_seed_reads(
+    operations: &[solve::LinearOp],
+    read: &mut std::collections::BTreeSet<usize>,
+) {
     for operation in operations {
         match operation {
             solve::LinearOp::LoadSeed { index, .. } => {
@@ -943,16 +962,23 @@ fn lane_seed_positions(
                 lanes: width,
                 ..
             } => read.extend(start * (width - 1)..(start + count) * (width - 1)),
+            solve::LinearOp::FunctionFold { program, .. }
+            | solve::LinearOp::GuardedFunctionFold { program, .. }
+            | solve::LinearOp::StoreOutputFunctionFold { program, .. } => {
+                for region in program.regions() {
+                    collect_lane_seed_reads(region, read);
+                }
+            }
+            solve::LinearOp::FunctionConditional { program, .. } => {
+                for arm in &program.arms {
+                    collect_lane_seed_reads(&arm.condition, read);
+                    collect_lane_seed_reads(&arm.result, read);
+                }
+                collect_lane_seed_reads(&program.fallback, read);
+            }
             _ => {}
         }
     }
-    read.into_iter()
-        .filter(|position| {
-            application.colors()[colors[position % lanes]]
-                .seed_indices()
-                .contains(&(position / lanes))
-        })
-        .collect()
 }
 
 /// Refuse a program reading a seed outside `seed_len` seeds of `lanes`
