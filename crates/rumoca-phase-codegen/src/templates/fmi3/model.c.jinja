@@ -5,7 +5,7 @@
 {#- dae: a deployment of the fmi-ls-dae DAE mode (the fmi-ls-dae target; fmi-dae-mode.jinja). -#}
 {%- set dae = fmi.deployment.dae_mode %}
 {%- if dae %}{% from "fmi-dae-mode.jinja" import residual_functions, value_reference_rows, tangent_request %}{% endif %}
-{%- from "fmi-scalar-events.jinja" import scalar_events, event_reset, event_scratch, cs_events, initial_mode %}
+{%- from "fmi-scalar-events.jinja" import scalar_events, event_reset, event_scratch, cs_events, initial_mode, homotopy_initialize %}
 {%- from "fmi-state-serialization.jinja" import codec as state_codec %}
 {%- set portable_state = fmi_portable_state | default(false) %}
 #include "model.h"
@@ -356,6 +356,8 @@ FMI_EXPORT fmi3Instance fmi3InstantiateScheduledExecution(fmi3String name, fmi3S
 FMI_EXPORT void fmi3FreeInstance(fmi3Instance instance) { rmc_instance_delete(instance); }
 FMI_EXPORT fmi3Status fmi3SetDebugLogging(fmi3Instance i, fmi3Boolean loggingOn, size_t n, const fmi3String categories[]) { {% if me_refresh.switching %}if (i && (categories || n == 0)) ((ModelInstance*)i)->rmc_chart_log = loggingOn;{% else %}(void)loggingOn;{% endif %} return i && (categories || n == 0) ? fmi3OK : fmi3Error; }
 FMI_EXPORT fmi3Status fmi3EnterInitializationMode(fmi3Instance i, fmi3Boolean td, fmi3Float64 tol, fmi3Float64 start, fmi3Boolean sd, fmi3Float64 stop) { ModelInstance* m=i; if (!m || m->state != MODEL_INSTANTIATED || !isfinite(start) || (td && (!isfinite(tol) || tol < 0.0)) || (sd && (!isfinite(stop) || stop < start))) return fmi3Error; m->time=start; m->tolerance=td ? tol : 0.0; {% if fmi.scalar_events %}m->rmc_scan = sd ? rmc_scan_resolution(stop - start) : 0.0; {% endif %}{{ initial_mode(solve, true) }}m->state=MODEL_INITIALIZATION; return fmi3OK; }
+{%- if dae and solve.solve_layout.initial_homotopy_parameter_index is not none %}{{ fail("unsupported-feature:fmi.c.homotopy-dae-mode: the DAE mode does not run the initial homotopy continuation") }}{% endif %}
+{{ homotopy_initialize(solve, me_refresh, "fmi3") }}
 FMI_EXPORT fmi3Status fmi3ExitInitializationMode(fmi3Instance i) {
     ModelInstance* m = i;
     if (!m || m->state != MODEL_INITIALIZATION) return fmi3Error;
@@ -363,7 +365,9 @@ FMI_EXPORT fmi3Status fmi3ExitInitializationMode(fmi3Instance i) {
 {{ event_scratch("seed_before", fmi_event_workspace.seed_history) }}
     if (rmc_seed_initial_equations(m, seed_before) != fmi3OK) return fmi3Error;
 {%- endif %}
-{%- if me_refresh.init.rows > 0 and dae %}
+{%- if solve.solve_layout.initial_homotopy_parameter_index is not none and not dae %}
+    if (rmc_initialize_homotopy(m) != fmi3OK) return fmi3Error;
+{%- elif me_refresh.init.rows > 0 and dae %}
     if (m->rmc_dae_mode ? rmc_apply_updates(m, true) < 0 : rmc_initialize(m, m->tolerance) != fmi3OK) return fmi3Error;
 {%- elif me_refresh.init.rows > 0 %}
     if (rmc_initialize(m, m->tolerance) != fmi3OK) return fmi3Error;

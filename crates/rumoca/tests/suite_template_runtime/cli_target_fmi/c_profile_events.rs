@@ -197,6 +197,14 @@ equation
   end when;
 end DynamicDeadline;
 
+model HomotopyRoot
+  Real x(start = -2);
+  Real s(start = 0, fixed = true);
+equation
+  0 = homotopy(actual = x ^ 3 - 4 * x - 1, simplified = x - 2);
+  der(s) = x;
+end HomotopyRoot;
+
 model AssertOnTime
   Real x(start = 0, fixed = true);
 equation
@@ -614,6 +622,20 @@ fn packaged_fmi_dynamic_time_events_match_the_simulation() {
     assert_cases_agree(&[Case {
         model: "DynamicDeadline",
         variables: &["entered", "n"],
+        stop: 1.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
+}
+
+/// A model with `homotopy` starts on the root the path from the simplified
+/// system reaches, as the simulation does.
+#[test]
+fn packaged_fmi_homotopy_initialization_matches_the_simulation() {
+    assert_cases_agree(&[Case {
+        model: "HomotopyRoot",
+        variables: &["x", "s"],
         stop: 1.0,
         interval: 0.25,
         input: &[],

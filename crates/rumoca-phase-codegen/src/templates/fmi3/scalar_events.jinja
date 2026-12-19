@@ -1690,3 +1690,61 @@ static {{ prefix }}Status rmc_cs_advance(ModelInstance* m, double start, double 
     return {{ prefix }}OK;
 }
 {%- endmacro %}
+
+{#- projection/homotopy.rs for the generated C: the initialization of a model
+    with `homotopy(actual, simplified)` walks λ from the simplified system
+    (0) to the actual one (1). Rendered only for a model with a λ slot. -#}
+{%- macro homotopy_initialize(solve, me_refresh, prefix) %}
+{%- set lambda = solve.solve_layout.initial_homotopy_parameter_index %}
+{%- if lambda is not none %}
+/* projection/homotopy.rs project_initial_variables_with_homotopy: natural-
+   parameter continuation (Allgower and Georg, chapters 1 to 3; Sielemann et
+   al., Modelica 2011, 75-85). λ is 1 everywhere else (MLS §3.7.4.3, `actual`);
+   here it walks from the simplified system at 0 to the actual one at 1, each
+   step solving the initialization and refreshing the algebraics from the step
+   before, a step that fails retried at half the increment. Every exit leaves
+   λ at 1: success by walking there, failure by restoring the start. */
+#define RMC_HOMOTOPY_LAMBDA {{ lambda }}
+static {{ prefix }}Status rmc_homotopy_solve(ModelInstance* m) {
+{%- if me_refresh.init.rows > 0 %}
+    if (rmc_initialize(m, m->tolerance) != {{ prefix }}OK) return {{ prefix }}Error;
+{%- else %}
+    if (rmc_apply_updates(m, true) < 0) return {{ prefix }}Error;
+{%- endif %}
+    return refresh_algebraics(m);
+}
+static {{ prefix }}Status rmc_initialize_homotopy(ModelInstance* m) {
+    const double first_step = 0.125, min_step = 1.0 / 16384.0;
+    double* saved = (double*)malloc(4 * sizeof(double) * (Y_LEN + P_LEN));
+    if (!saved) return {{ prefix }}Error;
+    double *y0 = saved, *p0 = y0 + Y_LEN, *yc = p0 + P_LEN, *pc = yc + Y_LEN;
+    memcpy(y0, m->y, sizeof(double) * Y_LEN); memcpy(p0, m->p, sizeof(double) * P_LEN);
+    {{ prefix }}Status status = {{ prefix }}Error;
+    m->p[RMC_HOMOTOPY_LAMBDA] = 0.0;
+    if (rmc_homotopy_solve(m) == {{ prefix }}OK) {
+        double accepted = 0.0, step = first_step;
+        for (int attempt = 0; attempt < 256 && !m->rmc_fatal; ++attempt) {
+            if (accepted == 1.0) { status = {{ prefix }}OK; break; }
+            double candidate = fmin(1.0, accepted + step);
+            memcpy(yc, m->y, sizeof(double) * Y_LEN); memcpy(pc, m->p, sizeof(double) * P_LEN);
+            m->p[RMC_HOMOTOPY_LAMBDA] = candidate;
+            if (rmc_homotopy_solve(m) == {{ prefix }}OK) {
+                accepted = candidate;
+                step = fmin(fmax(step * 1.5, min_step), 1.0 - accepted);
+            } else {
+                memcpy(m->y, yc, sizeof(double) * Y_LEN); memcpy(m->p, pc, sizeof(double) * P_LEN);
+                step *= 0.5;
+                if (step < min_step) break;
+            }
+        }
+    }
+    if (status != {{ prefix }}OK) {
+        memcpy(m->y, y0, sizeof(double) * Y_LEN); memcpy(m->p, p0, sizeof(double) * P_LEN);
+        RMC_LOG(m, "the initial homotopy continuation did not reach the actual system");
+    }
+    m->p[RMC_HOMOTOPY_LAMBDA] = 1.0;
+    free(saved);
+    return status;
+}
+{%- endif %}
+{%- endmacro %}

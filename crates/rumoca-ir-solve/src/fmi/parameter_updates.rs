@@ -310,7 +310,8 @@ pub(super) fn stable_parameters(problem: &SolveProblem) -> Vec<bool> {
 }
 
 /// The initialization projection the C kernel runs: the runtime's
-/// `settle_initialization_system` without a homotopy sweep. Its residual
+/// `settle_initialization_system`, its homotopy sweep the component's
+/// (`rmc_initialize_homotopy`). Its residual
 /// rows are evaluated on the settled coordinates (the bindings and the
 /// algebraic refresh applied first) when a row role reads a reconstructed
 /// algebraic, as the runtime does
@@ -352,13 +353,6 @@ fn validate_projection(
     }
     if init.manifold_row_count() > 0 && !certifies_state_manifold {
         return Err("C initialization cannot certify retained state-manifold rows");
-    }
-    if problem
-        .solve_layout
-        .initial_homotopy_parameter_index
-        .is_some()
-    {
-        return Err("C initialization cannot run the homotopy continuation");
     }
     if !initial_rows_read_settled_view(problem) && !residuals_read_no_algebraic(problem) {
         return Err(
