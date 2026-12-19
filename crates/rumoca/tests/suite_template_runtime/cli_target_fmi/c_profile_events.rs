@@ -109,6 +109,40 @@ equation
   end when;
 end RootJustBeforeTimeEvent;
 
+model WhenInitial
+  parameter Real k = 2;
+  Real x(start = 1, fixed = true);
+  discrete Real x0;
+equation
+  der(x) = 1;
+  when initial() then
+    x0 = k * x;
+  end when;
+end WhenInitial;
+
+model InitialInWhenList
+  Real x(start = 0, fixed = true);
+  Boolean u = x > 0.45;
+  discrete Real held(start = 0, fixed = true);
+equation
+  der(x) = 1;
+  when {initial(), edge(u)} then
+    held = if initial() then -1 else x;
+  end when;
+end InitialInWhenList;
+
+model InitialOutsideWhen
+  Integer k = if initial() then 1 else 2;
+  Boolean go = initial();
+  Real x(start = 0, fixed = true);
+  Integer n(start = 0, fixed = true);
+equation
+  der(x) = k;
+  when {go, x > 0.45} then
+    n = pre(n) + 1;
+  end when;
+end InitialOutsideWhen;
+
 model AssertOnTime
   Real x(start = 0, fixed = true);
 equation
@@ -447,6 +481,27 @@ fn packaged_fmi_coincident_state_and_time_events_share_one_iteration() {
             input: &[],
             reference: Reference::Simulation,
         },
+    ]);
+}
+
+/// `initial()` is true at the initial event only (MLS §8.6): a `when
+/// initial()` body runs there, a `when` list fires once for it, and an
+/// equation that reads it outside a `when` holds its later value from the
+/// start of the transient analysis on.
+#[test]
+fn packaged_fmi_authored_initial_holds_at_the_initial_event_only() {
+    let case = |model, variables| Case {
+        model,
+        variables,
+        stop: 1.0,
+        interval: 0.2,
+        input: &[],
+        reference: Reference::Simulation,
+    };
+    assert_cases_agree(&[
+        case("WhenInitial", &["x", "x0"]),
+        case("InitialInWhenList", &["x", "held"]),
+        case("InitialOutsideWhen", &["x", "k", "n"]),
     ]);
 }
 

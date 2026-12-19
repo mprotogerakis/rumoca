@@ -65,12 +65,18 @@ impl FmiCodegenView {
 
     /// The narrowest profile that executes the component's events: none,
     /// events fixed between parameter changes, or the event iteration.
+    ///
+    /// A model that reads `initial()` beyond the checked relation regions
+    /// runs through the event iteration, which settles the initial event once
+    /// more after clearing the flag (`initial_mode::reads_beyond_guards`).
     fn profile(
         self,
     ) -> Result<(Profile, super::static_assertions::DiscreteOrder), FmiCCodegenError> {
         let no_order = super::static_assertions::DiscreteOrder::default;
-        if !self.event_indicators.sources().is_empty() {
-            return self.scalar_events();
+        let initial_reads =
+            super::initial_mode::reads_beyond_guards(&self.model).map_err(FmiCCodegenError)?;
+        if initial_reads || !self.event_indicators.sources().is_empty() {
+            return self.scalar_events(initial_reads);
         }
         if crate::solve_event_class(&self.model.problem).is_none() {
             return self
@@ -83,15 +89,20 @@ impl FmiCodegenView {
             // Events that follow time, states, or inputs, and the discrete
             // rows that follow them, run through the event iteration even
             // when no continuous indicator monitors them.
-            Err(super::static_assertions::StaticRefusal::EventIteration(_)) => self.scalar_events(),
+            Err(super::static_assertions::StaticRefusal::EventIteration(_)) => {
+                self.scalar_events(false)
+            }
             Err(refusal) => Err(FmiCCodegenError(refusal.message())),
         }
     }
 
     fn scalar_events(
         self,
+        initial_reads: bool,
     ) -> Result<(Profile, super::static_assertions::DiscreteOrder), FmiCCodegenError> {
-        let events = super::scalar_events::validate(&self.model).map_err(FmiCCodegenError)?;
+        let events = super::scalar_events::validate(&self.model)
+            .map_err(FmiCCodegenError)?
+            .reading_initial(initial_reads);
         let accepted_actions =
             super::static_assertions::event_iteration_accepted_actions(&self.model)
                 .map_err(FmiCCodegenError)?;
@@ -237,6 +248,7 @@ impl TryFrom<FmiEventFreeCodegenView> for FmiCCodegenView {
         let deployment = super::FmiDeploymentCapabilities::default()
             .admit(&value.metadata)
             .map_err(|error| FmiCCodegenError(error.profile()))?;
+        super::initial_mode::validate(&value.model).map_err(FmiCCodegenError)?;
         let (update_order, update_levels) =
             admit_kernel(&value.model, Some(&value.metadata), false)?;
         let binding_execution = super::binding_execution::BindingExecution::checked(
@@ -274,12 +286,13 @@ impl TryFrom<FmiEventFreeCodegenView> for FmiCCodegenView {
 /// and levels of its parameter bindings. `metadata` is the FMI component's;
 /// a kernel compiled without a component has none to check, and its target
 /// certifies the retained state manifold itself (`certifies_state_manifold`).
+/// The reads of the initialization-mode flag are the caller's to admit: they
+/// depend on the event profile that executes them (`initial_mode`).
 pub(super) fn admit_kernel(
     model: &crate::SolveModel,
     metadata: Option<&FmiMetadata>,
     certifies_state_manifold: bool,
 ) -> Result<(Vec<usize>, usize), FmiCCodegenError> {
-    super::initial_mode::validate(model).map_err(FmiCCodegenError)?;
     validate_initial_values(model)?;
     if let Some(metadata) = metadata {
         validate_variables(metadata)?;

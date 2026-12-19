@@ -109,6 +109,7 @@ impl SolveBindingExecution {
     /// there (`rmc_certify_state_manifold`) and admits the retained manifold
     /// rows.
     pub fn checked(model: &crate::SolveModel) -> Result<Self, &'static str> {
+        super::initial_mode::validate(model)?;
         let (order, levels) =
             super::c_codegen::admit_kernel(model, None, true).map_err(|error| error.0)?;
         let init = &model.problem.initialization;

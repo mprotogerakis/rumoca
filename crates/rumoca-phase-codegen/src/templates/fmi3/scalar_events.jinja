@@ -1157,7 +1157,17 @@ static {{ prefix }}Status rmc_events_initialize(ModelInstance* m, const double* 
     m->p[{{ seed.pre_slot }}] = seed_before[{{ seed.history_index }}];
 {%- endif %}
 {%- endfor %}
+{%- if ev.initial_reads %}
+    /* discrete_rows.rs seed_condition_memory_for_initialization: initial() is
+       true only at the initial event, so a condition memory enters that event
+       with the value it has everywhere else and `when initial()` fires. */
+    m->p[{{ solve.solve_layout.initial_event_parameter_index }}] = 0.0;
+    {{ prefix }}Status seeded = rmc_discrete_owners(m, &changed, true, false);
+    m->p[{{ solve.solve_layout.initial_event_parameter_index }}] = 1.0;
+    if (seeded != {{ prefix }}OK) return {{ prefix }}Error;
+{%- else %}
     if (rmc_discrete_owners(m, &changed, true, false) != {{ prefix }}OK) return {{ prefix }}Error;
+{%- endif %}
     rmc_capture_event_entry(m);
     m->rmc_entry_captured = true;
     m->rmc_initial_event = true;
@@ -1227,6 +1237,16 @@ static {{ prefix }}Status rmc_events_update_at(ModelInstance* m, bool* states_ch
 {%- endif %}
         rmc_discrete_inputs_seen(m);
     }
+{%- if ev.initial_reads %}
+    /* initial_event.rs apply_projected_post_initial_event_update: with
+       initial() cleared, the rows that read it settle again at the same
+       instant, from the values the initial event committed. */
+    if (initial && status == {{ prefix }}OK) {
+        {{ initial_mode(solve, false) }}
+        rmc_capture_event_entry(m);
+        status = rmc_event_iterate(m, true);
+    }
+{%- endif %}
     if (states_changed) *states_changed = memcmp(states, m->y, sizeof(states)) != 0;
     m->rmc_entry_captured = false;
     if (initial && status == {{ prefix }}OK) { {{ initial_mode(solve, false) }} }

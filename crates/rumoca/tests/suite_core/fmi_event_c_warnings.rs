@@ -22,6 +22,18 @@ equation
   der(x) = y;
 end InitialRelation;
 
+model AuthoredInitial
+  parameter Real k = 2;
+  Real x(start = 1, fixed = true);
+  discrete Real x0;
+  Integer phase = if initial() then 1 else 2;
+equation
+  der(x) = if initial() then 7 else -x0 * phase;
+  when initial() then
+    x0 = k * x;
+  end when;
+end AuthoredInitial;
+
 model RelationSwitch
   Real x(start = 1.0, fixed = true);
   Boolean low;
@@ -156,6 +168,8 @@ fn generated_state_event_c_compiles_without_warnings_when_optimized() {
         ("BouncingBall", "fmi3"),
         ("StateAndTimeEvents", "fmi2"),
         ("StateAndTimeEvents", "fmi3"),
+        ("AuthoredInitial", "fmi2"),
+        ("AuthoredInitial", "fmi3"),
     ] {
         let (sources, units) = render(work.path(), model, target);
         for (level, unit) in ["-O2", "-O3"]

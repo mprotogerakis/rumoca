@@ -4,9 +4,25 @@ use super::*;
 
 #[test]
 fn generated_fmi_c_initial_relations_clear_before_transient_and_reset() {
+    run_driver("InitialRelation", DRIVER);
+}
+
+/// MLS §8.6: `initial()` is true at the initial event and false after it.
+/// A `when initial()` body runs at the initial event, and an equation that
+/// reads `initial()` outside a `when` settles again once it is false, before
+/// the importer integrates: `der(x) = -x0 * phase` with `x0 = k * x = 2` and
+/// `phase = 2`. Each run after a reset starts over from initialization.
+#[test]
+fn generated_fmi_c_authored_initial_holds_at_the_initial_event_only() {
+    run_driver("AuthoredInitial", AUTHORED_DRIVER);
+}
+
+/// Compile `driver` against the rendered FMI 2 and FMI 3 sources of `model`
+/// and run it.
+fn run_driver(model: &str, driver: &str) {
     for target in ["fmi2", "fmi3"] {
         let work = tempfile::tempdir().unwrap();
-        let (sources, units) = render(work.path(), "InitialRelation", target);
+        let (sources, units) = render(work.path(), model, target);
         let xml = std::fs::read_to_string(sources.parent().unwrap().join("modelDescription.xml"))
             .unwrap();
         let attribute = if target == "fmi2" {
@@ -18,7 +34,7 @@ fn generated_fmi_c_initial_relations_clear_before_transient_and_reset() {
             pulse_lifecycle::xml_attribute(&xml, b"fmiModelDescription", attribute, None);
         let identifier =
             pulse_lifecycle::xml_attribute(&xml, b"ModelExchange", b"modelIdentifier", None);
-        let driver = DRIVER
+        let driver = driver
             .replace("@ABI@", if target == "fmi2" { FMI2 } else { FMI3 })
             .replace("@IDENTITY@", &identity)
             .replace("@IDENTIFIER@", &identifier);
@@ -43,7 +59,7 @@ fn generated_fmi_c_initial_relations_clear_before_transient_and_reset() {
         let output = Command::new(binary).output().unwrap();
         assert!(
             output.status.success(),
-            "{target} initialization lifecycle: {:?}\n{}\n{}",
+            "{model} {target} initialization lifecycle: {:?}\n{}\n{}",
             output.status.code(),
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
@@ -70,6 +86,30 @@ int main(void) {
         x = 0.75;
         CHECK(set_states(c, &x) == 0);
         CHECK(derivatives(c, &derivative) == 0 && derivative == 0.5);
+        CHECK(reset(c) == 0);
+    }
+    release(c);
+    return 0;
+}
+"#;
+
+const AUTHORED_DRIVER: &str = r#"
+#include <stdio.h>
+@ABI@
+#define CHECK(c) do { if (!(c)) { printf("failed at %d\n", __LINE__); return 1; } } while (0)
+int main(void) {
+    Instance c = instantiate("@IDENTITY@");
+    CHECK(c != NULL);
+    for (int run = 0; run < 2; ++run) {
+        CHECK(initialize(c));
+        double x = -1, derivative = 0;
+        CHECK(states(c, &x) == 0 && x == 1);
+        /* 0 if `when initial()` never ran, -2 if phase kept its initial 1. */
+        CHECK(derivatives(c, &derivative) == 0 && derivative == -4);
+        /* x0 and phase are held between events: a trial state moves neither. */
+        x = 3;
+        CHECK(set_states(c, &x) == 0);
+        CHECK(derivatives(c, &derivative) == 0 && derivative == -4);
         CHECK(reset(c) == 0);
     }
     release(c);
@@ -122,18 +162,6 @@ static int derivatives(Instance c, double* dx) { return fmi3GetContinuousStateDe
 #define reset fmi3Reset
 #define release fmi3FreeInstance
 "#;
-
-#[test]
-fn fmi_targets_refuse_authored_initial_events_independently_of_relation_mode() {
-    let result = rumoca::Compiler::new().model("InitialEvent").compile_str(
-        "model InitialEvent\n Real x(start=0, fixed=true);\n equation\n der(x)=if initial() then 1 else 0;\n end InitialEvent;",
-        "InitialEvent.mo",
-    ).unwrap();
-    for target in ["fmi2", "fmi3"] {
-        let error = rumoca::render_target_files(&result, "InitialEvent", target, None).unwrap_err();
-        assert!(format!("{error:#}").contains("authored initial()"));
-    }
-}
 
 #[test]
 fn fmi_targets_admit_exact_integer_relation_initialization() {
