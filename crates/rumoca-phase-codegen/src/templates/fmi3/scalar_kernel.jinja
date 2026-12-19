@@ -966,6 +966,9 @@ static {{ prefix }}Status update_assertion_memory(ModelInstance* m) {
 {%- set accepted = fmi.accepted_assertions %}
 static {{ prefix }}Status settle_values(ModelInstance* m) {
     if (m->assertion_failed) return {{ prefix }}Error;
+{%- if fmi.delays > 0 %}
+    if (rmc_delay_refresh(m) != 0) return {{ prefix }}Error;
+{%- endif %}
     if (refresh_algebraics(m) != {{ prefix }}OK) return {{ prefix }}Error;
     return m->assertions_initialized ? check_assertions(m) : {{ prefix }}OK;
 }
@@ -976,6 +979,9 @@ static {{ prefix }}Status rmc_observe(ModelInstance* m);
    observation recomputes. */
 static {{ prefix }}Status settle_public_values(ModelInstance* m) {
 {%- if fmi.covered_public_assertion_programs|default([]) %}
+{%- if fmi.delays > 0 %}
+    if (rmc_delay_refresh(m) != 0) return {{ prefix }}Error;
+{%- endif %}
     if (m->assertion_failed || refresh_algebraics(m) != {{ prefix }}OK) return {{ prefix }}Error;
     if (m->assertions_initialized && check_public_assertions(m) != {{ prefix }}OK) return {{ prefix }}Error;
 {%- else %}
@@ -989,6 +995,9 @@ static {{ prefix }}Status settle_public_values(ModelInstance* m) {
 }
 static {{ prefix }}Status settle_derivative_values(ModelInstance* m{% if retain_static %}, bool static_ready{% endif %}) {
     if (m->assertion_failed) return {{ prefix }}Error;
+{%- if fmi.delays > 0 %}
+    if (rmc_delay_refresh(m) != 0) return {{ prefix }}Error;
+{%- endif %}
 {%- if retain_static %}
     if ((static_ready ? rmc_refresh_trial_derivative(m, 1) : refresh_derivative_values(m)) != {{ prefix }}OK) return {{ prefix }}Error;
 {%- else %}
@@ -1196,6 +1205,9 @@ static {{ prefix }}Status integrate_heun(ModelInstance* m, double start, double 
     unsigned long attempt = 0;
 #endif
     const double max_step = {{ plan.max_step_seconds }};
+{%- if fmi.delays > 0 %}
+    rmc_delay_begin(m, start);
+{%- endif %}
     if (!isfinite(end)) {
         RMC_LOG(m, "Co-Simulation step end is not finite");
         return {{ prefix }}Discard;
@@ -1205,7 +1217,12 @@ static {{ prefix }}Status integrate_heun(ModelInstance* m, double start, double 
             RMC_LOG(m, "Co-Simulation step exceeded its substep budget");
             return {{ prefix }}Discard;
         }
+{%- if fmi.delays > 0 %}
+        const double bound = m->rmc_delay_step > 0.0 ? fmin(max_step, m->rmc_delay_step) : max_step;
+        const double next = end - start <= bound ? end : start + bound;
+{%- else %}
         const double next = end - start <= max_step ? end : start + max_step;
+{%- endif %}
         const double h = next - start;
         if (!(h > 0.0)) {
             RMC_LOG(m, "Co-Simulation substep underflowed");
@@ -1235,7 +1252,11 @@ static {{ prefix }}Status integrate_heun(ModelInstance* m, double start, double 
                 return {{ prefix }}Discard;
             }
         }
+{%- if fmi.scalar_events %}
+        m->time = next == m->rmc_event_end ? nextafter(next, -INFINITY) : next;
+{%- else %}
         m->time = next;
+{%- endif %}
         m->rmc_nonfinite = false;
         if (evaluate_derivatives(m) != {{ prefix }}OK) {
             RMC_LOG(m, "Co-Simulation predictor evaluation failed");
@@ -1258,6 +1279,10 @@ static {{ prefix }}Status integrate_heun(ModelInstance* m, double start, double 
 #ifdef RMC_HEUN_PROBE_CHECKPOINT
         if (shared_last) rmc_heun_save_probe(m, probe, next, attempt + 1);
 #endif
+{%- if fmi.delays > 0 %}
+        m->time = next;
+        if (rmc_delay_commit(m, RMC_DELAY_STEP) != 0) return {{ prefix }}Error;
+{%- endif %}
         start = next;
     }
     m->time = end;
@@ -1318,11 +1343,19 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
     /* Whether the latest attempt was rejected for a non-finite trial stage, so
        a step that runs out of retries says why. */
     bool retrying_nonfinite = false;
+{%- if fmi.delays > 0 %}
+    rmc_delay_begin(m, start);
+{%- endif %}
     for (unsigned long attempt = 0; t < end; ++attempt) {
         if (attempt >= {{ plan.max_substeps }}UL) {
             RMC_LOG(m, retrying_nonfinite ? "Co-Simulation step exceeded its substep budget retrying a non-finite trial stage" : "Co-Simulation step exceeded its substep budget");
             return {{ prefix }}Discard;
         }
+{%- if fmi.delays > 0 %}
+        /* MLS §3.7.2.1: a substep no longer than the least delay time reads
+           only accepted history. */
+        if (m->rmc_delay_step > 0.0 && h > m->rmc_delay_step) h = m->rmc_delay_step;
+{%- endif %}
         const bool last = h >= end - t;
         if (last) h = end - t;
         if (!(h > 0.0) || t + h == t) {
@@ -1343,7 +1376,14 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
                 for (size_t j = 0; j <= s; ++j) sum += a[s][j] * k[j][i];
                 m->y[i] = y0[i] + h * sum;
             }
+{%- if fmi.scalar_events %}
+            /* component.rs continuous_eval_time: stages at a time event's
+               instant read its left limit (timeline.rs event_left_limit_time),
+               as the integration has not passed the event yet. */
+            m->time = s >= 4 && last ? (end == m->rmc_event_end ? nextafter(end, -INFINITY) : end) : t + c[s] * h;
+{%- else %}
             m->time = s >= 4 && last ? end : t + c[s] * h;
+{%- endif %}
             m->rmc_nonfinite = false;
 {%- if fmi.retain_trial_static_refresh %}
             /* The initial stage already populated Solve IR's held-parameter
@@ -1382,6 +1422,12 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
             derivative_at_endpoint = last;
             if (!last) m->rmc_cs_substep = h * factor;
             t = last ? end : t + h;
+{%- if fmi.delays > 0 %}
+            /* Recorded at the accepted time, not at a stage's left limit an
+               ulp before it. */
+            m->time = t;
+            if (rmc_delay_commit(m, RMC_DELAY_STEP) != 0) return {{ prefix }}Error;
+{%- endif %}
 {%- if fmi.accepted_assertions and not fmi.scalar_events %}
             /* The last stage settled the accepted point. */
             if (m->assertions_initialized && check_accepted_assertions_at(m, false) != {{ prefix }}OK) { RMC_LOG(m, "Co-Simulation step failed an assertion at an accepted substep"); return {{ prefix }}Error; }

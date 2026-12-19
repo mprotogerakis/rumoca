@@ -197,6 +197,18 @@ equation
   end when;
 end DynamicDeadline;
 
+model DelayedRamp
+  parameter Real T = 0.3;
+  Real x(start = 0, fixed = true);
+  Real u = if time < 0.45 then 0 else 1;
+  Real xd = delay(x, T);
+  Real ud = delay(u, T);
+  Real z(start = 0, fixed = true);
+equation
+  der(x) = u;
+  der(z) = ud;
+end DelayedRamp;
+
 model HomotopyRoot
   Real x(start = -2);
   Real s(start = 0, fixed = true);
@@ -631,6 +643,24 @@ fn packaged_fmi_homotopy_initialization_matches_the_simulation() {
         model: "HomotopyRoot",
         variables: &["x", "s"],
         stop: 1.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
+}
+
+/// `delay(x, T)` (MLS §3.7.2.1) reads the source's accepted history: a
+/// ramp's delayed state follows it, and the step its input takes at a time
+/// event arrives T later, at 0.75, as a time event of its own. Every
+/// solution is piecewise linear, so the integrators reproduce it, and the
+/// ramp starts exactly at 0.45 only where the steps to that time event read
+/// its left limit.
+#[test]
+fn packaged_fmi_delays_match_the_simulation() {
+    assert_cases_agree(&[Case {
+        model: "DelayedRamp",
+        variables: &["x", "xd", "ud", "z"],
+        stop: 2.0,
         interval: 0.25,
         input: &[],
         reference: Reference::Simulation,

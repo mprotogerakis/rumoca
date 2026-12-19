@@ -56,9 +56,10 @@ FMI tolerance. When a row role reads a reconstructed algebraic, each residual
 row is evaluated after the algebraic refresh; rows that read no continuous
 algebraic (over state and parameter seeds) are evaluated on the instance
 coordinates, with each one-row block's isolation of its unknown and the
-residual's partial forward Jacobian, as the runtime does. A row reading an
-algebraic without such a role, homotopy continuation, delay histories, and
-retained state-manifold rows are refused.
+residual's partial forward Jacobian, as the runtime does. A model with
+`homotopy` walks the continuation from the simplified system to the actual
+one around this initialization, as the runtime does. A row reading an
+algebraic without such a role and retained state-manifold rows are refused.
 A lane target that emits `manifold_kernel` admits the manifold rows: its
 `rmc_initialize` certifies the settled states on the manifold, as the linked
 kernel does.
@@ -68,9 +69,14 @@ kernel's `manifold_kernel` projects onto that manifold for a target that drives
 it after its own accepted steps; with `device=true` it builds for a lane target
 beside `device_kernel`.
 
-The current profile executes state, input, and time events and periodic clocks
-through the event iteration of SPEC_0044 ME-EVENT-002 and rejects dynamic time
-events, runtime event history, external calls/tables, and random operations. A derivative inside a matrix
+The current profile executes state, input, time and dynamic time events and
+periodic clocks through the event iteration of SPEC_0044 ME-EVENT-002, and
+delays (MLS 3.7 §3.7.2.1): each keeps its source's accepted history in the
+instance (an FMU state copies it), and a jump the source makes at an event
+arrives the delay time later as a time event (the delay time of the latest
+evaluation: exact for a delay time that follows parameters). Stages a Co-Simulation substep evaluates at a time event's
+instant read its left limit. It rejects terminal events, external
+calls/tables, and random operations. A derivative inside a matrix
 product (`J * der(w) = f`) lowers to a Solve IR `LinSolve` that the state
 derivative kernel evaluates by the linked kernel's Gauss-Jordan elimination
 with partial pivoting; a singular matrix fails the evaluation. A `LinSolve` in

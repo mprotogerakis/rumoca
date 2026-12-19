@@ -615,8 +615,8 @@ fn executable_deadlines(block: &crate::ScalarProgramBlock) -> bool {
 fn refuse_unsupported_owners(problem: &SolveProblem) -> Result<(), &'static str> {
     let events = &problem.events;
     let discrete = &problem.discrete;
-    if crate::solve_has_runtime_events(problem) {
-        return Err("the C profile cannot execute delays or terminal events");
+    if events.has_terminal_event {
+        return Err("the C profile cannot execute terminal events");
     }
     if discrete.clock_owners.iter().any(Option::is_some) {
         return Err("the C profile executes clocks only through guarded assignments");

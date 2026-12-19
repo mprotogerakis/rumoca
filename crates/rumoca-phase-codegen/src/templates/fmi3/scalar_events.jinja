@@ -65,7 +65,8 @@ static void rmc_slide_record(struct RmcSlidingModes* s, const bool* changed, siz
 {%- if fmi.scalar_events %} bool rmc_domain[{{ [fmi.event_indicator_roots|length, 1]|max }}]; bool rmc_domain_valid; double rmc_indicator[{{ [fmi.event_indicator_roots|length, 1]|max }}];
 {%- if fmi.scalar_events.entry.scalar_count > 0 %} double rmc_entry_values[{{ fmi.scalar_events.entry.scalar_count }}];{% endif -%}
 {%- if fmi.scalar_events.time_events.clocks|length > 0 %} double rmc_clock_committed[{{ fmi.scalar_events.time_events.clocks|length }}];{% endif -%}
-{%- if fmi.scalar_events.entry.full_parameters %} double rmc_entry_p[P_LEN];{% endif %} bool rmc_entry_captured; bool rmc_initial_event; double rmc_scan; size_t rmc_override_root[{{ [fmi.scalar_events.roots|length, 1]|max }}]; double rmc_override_value[{{ [fmi.scalar_events.roots|length, 1]|max }}]; size_t rmc_override_count; size_t rmc_pass; double rmc_input_seen[{{ [fmi.scalar_events.discrete_input_runs.scalar_count, 1]|max }}]; bool rmc_right_valid; double rmc_anchor; double rmc_right; {{ sliding_modes_struct([fmi.event_indicator_roots|length, 1]|max) }} rmc_slide; bool rmc_slide_logged;{% endif -%}
+{%- if fmi.scalar_events.entry.full_parameters %} double rmc_entry_p[P_LEN];{% endif %}
+{%- if fmi.delays > 0 %} double rmc_delay_t[{{ fmi.delays * 1024 }}]; double rmc_delay_v[{{ fmi.delays * 1024 }}]; size_t rmc_delay_n[{{ fmi.delays }}]; double rmc_delay_crossed[{{ fmi.delays }}]; double rmc_delay_time[{{ fmi.delays }}]; double rmc_delay_floor; double rmc_delay_step; bool rmc_delay_started;{% endif %} bool rmc_entry_captured; bool rmc_initial_event; double rmc_scan; double rmc_event_end; size_t rmc_override_root[{{ [fmi.scalar_events.roots|length, 1]|max }}]; double rmc_override_value[{{ [fmi.scalar_events.roots|length, 1]|max }}]; size_t rmc_override_count; size_t rmc_pass; double rmc_input_seen[{{ [fmi.scalar_events.discrete_input_runs.scalar_count, 1]|max }}]; bool rmc_right_valid; double rmc_anchor; double rmc_right; {{ sliding_modes_struct([fmi.event_indicator_roots|length, 1]|max) }} rmc_slide; bool rmc_slide_logged;{% endif -%}
 {%- endmacro %}
 
 {%- macro entry_transfer(runs, destination) %}
@@ -80,6 +81,10 @@ static void rmc_slide_record(struct RmcSlidingModes* s, const bool* changed, siz
 {%- macro event_now(fmi) -%}
 {%- if fmi.scalar_events %}
 static inline double rmc_now(const ModelInstance* m) {
+    /* component.rs continuous_eval_time: in Model Exchange's continuous time,
+       at or past the time event Event Mode announced, the left limit (the
+       event has not been handled yet). */
+    if (m->state == MODEL_CONTINUOUS && m->time >= m->rmc_event_end) return nextafter(m->rmc_event_end, -INFINITY);
     return m->rmc_right_valid && fabs(m->time - m->rmc_anchor) <= {{ fmi.scalar_events.time_events.match_tolerance }} * (1.0 + fmax(fabs(m->time), fabs(m->rmc_anchor))) ? m->rmc_right : m->time;
 }
 {%- else %}
@@ -88,7 +93,7 @@ static inline double rmc_now(const ModelInstance* m) { return m->time; }
 {%- endmacro %}
 
 {%- macro event_reset(fmi) -%}
-{%- if fmi.scalar_events %} m->rmc_domain_valid=false; m->rmc_entry_captured=false; m->rmc_initial_event=false; m->rmc_override_count=0; m->rmc_scan=0.0; m->rmc_pass=0; m->rmc_right_valid=false; {{ sliding_modes_reset("m->rmc_slide", [fmi.event_indicator_roots|length, 1]|max) }} m->rmc_slide_logged = false;{% endif -%}
+{%- if fmi.scalar_events %}{% if fmi.delays > 0 %} m->rmc_delay_started=false; m->rmc_delay_step=0.0;{% endif %} m->rmc_event_end=NAN; m->rmc_domain_valid=false; m->rmc_entry_captured=false; m->rmc_initial_event=false; m->rmc_override_count=0; m->rmc_scan=0.0; m->rmc_pass=0; m->rmc_right_valid=false; {{ sliding_modes_reset("m->rmc_slide", [fmi.event_indicator_roots|length, 1]|max) }} m->rmc_slide_logged = false;{% endif -%}
 {%- if fmi.scalar_events and fmi.scalar_events.time_events.clocks|length > 0 %} for (size_t k = 0; k < {{ fmi.scalar_events.time_events.clocks|length }}; ++k) m->rmc_clock_committed[k] = -1.0;{% endif -%}
 {%- endmacro %}
 
@@ -175,6 +180,241 @@ static bool rmc_discrete_inputs_changed(const ModelInstance* m) {
     (void)m;
     return false;
 }
+{%- endmacro %}
+
+{#- runtime/delay.rs DelayRuntime for the generated C. The history lives in
+    the instance (event_fields), so an FMU state copies it whole. -#}
+{%- macro delay_runtime(solve, fmi, prefix) %}
+{%- set d = solve.events.delays %}
+{%- if fmi.delays > 0 %}
+/* runtime/delay.rs DelayRuntime (MLS §3.7.2.1): every channel keeps the
+   accepted points of its source, an event's left and right limit as two
+   points at one instant, and reads its delayed value from them before every
+   evaluation (rmc_delay_refresh). A jump a source made at an event arrives
+   delayTime later, as a time event; from that event on the delayed value
+   reads the jump's right side (`crossed`), before it the left one, so no
+   integration step sees the jump inside it.
+   - History points closer than delayMax / 256 are not kept (an event's are);
+     a full history drops its oldest point. ponytail: fixed capacity in the
+     instance, a heap history if a window ever needs more than 1024 points.
+   - An integration that restarts from an earlier point first drops the
+     points after it (rmc_delay_begin), and history before that point is kept
+     for delayMax. */
+#define RMC_DELAYS {{ fmi.delays }}
+#define RMC_DELAY_CAP 1024
+static const size_t rmc_delay_slot[RMC_DELAYS] = { {% for value in d.value_parameter_indices %}{{ value }},{% endfor %} };
+static const bool rmc_delay_discrete[RMC_DELAYS] = { {% for discrete in d.source_is_discrete %}{{ "true" if discrete else "false" }},{% endfor %} };
+/* delay.rs evaluate_channel_rows: every channel's source, delay time and
+   maximum delay at the current coordinate. -1 error */
+static int rmc_delay_rows(ModelInstance* m, double* source, double* delay_time, double* delay_max) {
+    (void)m;
+{%- for rows in [(d.source_plan, "source"), (d.delay_time_plan, "delay_time"), (d.delay_max_plan, "delay_max")] %}
+{%- for program in rows[0].programs %}
+    {
+    double r[{{ program.temporary_count if program.temporary_count > 0 else 1 }}]; (void)r;
+{%- for op in program.ops %}
+{{ scalar_op(op, rows[1], "-1") }}
+{%- endfor %}
+    }
+{%- endfor %}
+{%- endfor %}
+    for (size_t k = 0; k != RMC_DELAYS; ++k) {
+        if (!isfinite(delay_time[k]) || delay_time[k] < 0.0) { RMC_LOG(m, "a delay time is negative or not finite"); return -1; }
+        if (!isfinite(delay_max[k]) || delay_max[k] < delay_time[k]) { RMC_LOG(m, "a delay time exceeds its delayMax"); return -1; }
+    }
+    return 0;
+}
+#define RMC_DELAY_T(m, k) ((m)->rmc_delay_t + (k) * RMC_DELAY_CAP)
+#define RMC_DELAY_V(m, k) ((m)->rmc_delay_v + (k) * RMC_DELAY_CAP)
+/* The equal-time run [first, last] of a jump at about `q`, if the history has
+   one there: the points within the event time tolerance of q. */
+static bool rmc_delay_pair(const double* t, size_t n, size_t upper, double q, size_t* first, size_t* last) {
+    size_t lo = upper, hi = upper;
+    while (lo > 0 && rmc_time_match(t[lo - 1], q)) --lo;
+    while (hi < n && rmc_time_match(t[hi], q)) ++hi;
+    for (size_t j = lo; j + 1 < hi; ++j) {
+        if (t[j] != t[j + 1]) continue;
+        size_t end = j + 1;
+        while (end + 1 < hi && t[end + 1] == t[j]) ++end;
+        *first = j; *last = end;
+        return true;
+    }
+    return false;
+}
+/* delay.rs smooth_interpolation: cubic (or quadratic) Lagrange through the
+   bracketing points and one neighbour on each side, never across a jump. */
+static bool rmc_delay_smooth(const double* t, const double* v, size_t n, size_t upper, double next_t, double next_v, double q, double* out) {
+    size_t lower = upper - 1, c = 0;
+    double st[4], sv[4];
+    if (lower >= 1 && t[lower - 1] < t[lower]) { st[c] = t[lower - 1]; sv[c++] = v[lower - 1]; }
+    st[c] = t[lower]; sv[c++] = v[lower];
+    st[c] = next_t; sv[c++] = next_v;
+    if (upper + 1 < n && t[upper + 1] > next_t) { st[c] = t[upper + 1]; sv[c++] = v[upper + 1]; }
+    if (c < 3) return false;
+    for (size_t i = 0; i != c; ++i) if (!isfinite(sv[i])) return false;
+    /* Offsets from the lower point: a constant run reads back exactly. */
+    double base = v[lower], offset = 0.0;
+    for (size_t i = 0; i != c; ++i) {
+        double weight = 1.0;
+        for (size_t j = 0; j != c; ++j) if (j != i) weight *= (q - st[j]) / (st[i] - st[j]);
+        offset += weight * (sv[i] - base);
+    }
+    *out = base + offset;
+    return isfinite(*out);
+}
+/* delay.rs delayed_value: the source `delay` before `time`; past the last
+   point, toward the current source. */
+static double rmc_delay_value(const ModelInstance* m, size_t k, double time, double delay, double current) {
+    const double* t = RMC_DELAY_T(m, k); const double* v = RMC_DELAY_V(m, k);
+    size_t n = m->rmc_delay_n[k];
+    double q = time - delay;
+    if (n == 0 || (delay == 0.0 && t[n - 1] <= time)) return current;
+    if (q < t[0]) return v[0];
+    size_t lo = 0, hi = n;
+    while (lo < hi) { size_t mid = lo + (hi - lo) / 2; if (t[mid] <= q) lo = mid + 1; else hi = mid; }
+    size_t upper = lo, first = 0, last = 0;
+    if (delay > 0.0 && rmc_delay_pair(t, n, upper, q, &first, &last))
+        return t[first] > m->rmc_delay_crossed[k] ? v[first] : v[last];
+    size_t lower = upper - 1;
+    if (rmc_delay_discrete[k] || (upper < n && t[upper] == t[lower])) return v[lower];
+    double next_t = upper < n ? t[upper] : time, next_v = upper < n ? v[upper] : current;
+    if (next_t <= t[lower]) return next_v;
+    double smooth = 0.0;
+    if (rmc_delay_smooth(t, v, n, upper, next_t, next_v, q, &smooth)) return smooth;
+    double fraction = fmin(fmax((q - t[lower]) / (next_t - t[lower]), 0.0), 1.0);
+    return v[lower] + fraction * (next_v - v[lower]);
+}
+/* delay.rs refresh: each delayed value into its parameter slot; before the
+   history starts (initialization, its event) they are the sources. Also
+   the step bound, the least positive delay time. -1 error */
+static int rmc_delay_refresh(ModelInstance* m) {
+    if (!m->rmc_delay_started) return 0;
+    double source[RMC_DELAYS], delay_time[RMC_DELAYS], delay_max[RMC_DELAYS];
+    if (rmc_delay_rows(m, source, delay_time, delay_max) != 0) return -1;
+    double step = INFINITY, now = rmc_now(m);
+    for (size_t k = 0; k != RMC_DELAYS; ++k) {
+        m->p[rmc_delay_slot[k]] = rmc_delay_value(m, k, now, delay_time[k], source[k]);
+        m->rmc_delay_time[k] = delay_time[k];
+        if (delay_time[k] > 0.0) step = fmin(step, delay_time[k]);
+    }
+    m->rmc_delay_step = step;
+    return 0;
+}
+static void rmc_delay_push(ModelInstance* m, size_t k, double time, double value) {
+    double* t = RMC_DELAY_T(m, k); double* v = RMC_DELAY_V(m, k);
+    size_t* n = &m->rmc_delay_n[k];
+    if (*n == RMC_DELAY_CAP) {
+        memmove(t, t + 1, (RMC_DELAY_CAP - 1) * sizeof(double)); memmove(v, v + 1, (RMC_DELAY_CAP - 1) * sizeof(double));
+        --*n;
+    }
+    t[*n] = time; v[*n] = value; ++*n;
+}
+/* What a commit records: an accepted step's point, which the spacing may
+   skip; an event's left limit, always kept; its right limit, which at the
+   left limit makes the pair even unchanged (a kink the smooth stencil must
+   not cross). */
+enum { RMC_DELAY_STEP, RMC_DELAY_LEFT, RMC_DELAY_RIGHT };
+/* delay.rs commit_point: append_accepted_point, then prune_history from the
+   point no restart goes before. -1 error */
+static int rmc_delay_commit(ModelInstance* m, int kind) {
+    double source[RMC_DELAYS], delay_time[RMC_DELAYS], delay_max[RMC_DELAYS];
+    double time = m->time;
+    /* component.rs commit_delay_point_recorded_at: a point that may end at a
+       time event reads its sources at the event's left limit (timeline.rs
+       event_left_limit_time), where `if time < 1 then 0 else 1` is still 0,
+       and is recorded at the instant. */
+    if (kind != RMC_DELAY_RIGHT) m->time = nextafter(time, -INFINITY);
+{%- if fmi.delays_read_algebraics %}
+    /* The sources read algebraics: settled at this point. */
+    int rows = refresh_algebraics(m) == {{ prefix }}OK ? rmc_delay_rows(m, source, delay_time, delay_max) : -1;
+{%- else %}
+    int rows = rmc_delay_rows(m, source, delay_time, delay_max);
+{%- endif %}
+    m->time = time;
+    if (rows != 0) return -1;
+    for (size_t k = 0; k != RMC_DELAYS; ++k) {
+        double* t = RMC_DELAY_T(m, k); double* v = RMC_DELAY_V(m, k);
+        size_t n = m->rmc_delay_n[k];
+        m->rmc_delay_time[k] = delay_time[k];
+        if (!m->rmc_delay_started) { m->rmc_delay_n[k] = 0; m->rmc_delay_crossed[k] = -INFINITY; rmc_delay_push(m, k, time, source[k]); continue; }
+        if (n == 0) { rmc_delay_push(m, k, time, source[k]); continue; }
+        double last = t[n - 1];
+        if (time < last) continue;
+        if (time == last) {
+            bool changed = memcmp(&source[k], &v[n - 1], sizeof(double)) != 0;
+            bool paired = n >= 2 && t[n - 2] == last;
+            if (changed || (kind == RMC_DELAY_RIGHT && !paired)) rmc_delay_push(m, k, time, source[k]);
+            continue;
+        }
+        if (kind == RMC_DELAY_STEP && time - last < delay_max[k] / 256.0) continue;
+        rmc_delay_push(m, k, time, source[k]);
+        /* delay.rs prune_history: the point before the oldest query brackets
+           it, the one before that is the stencil's left neighbour. */
+        double keep_after = fmin(m->rmc_delay_floor, time) - delay_max[k];
+        n = m->rmc_delay_n[k];
+        size_t first_after = 0;
+        while (first_after < n && t[first_after] < keep_after) ++first_after;
+        if (first_after > 2) {
+            size_t consumed = first_after - 2;
+            memmove(t, t + consumed, (n - consumed) * sizeof(double)); memmove(v, v + consumed, (n - consumed) * sizeof(double));
+            m->rmc_delay_n[k] = n - consumed;
+        }
+    }
+    m->rmc_delay_started = true;
+    return 0;
+}
+/* An integration from `start`: points after it belong to a trajectory the
+   caller has discarded. */
+static void rmc_delay_begin(ModelInstance* m, double start) {
+    for (size_t k = 0; k != RMC_DELAYS; ++k) {
+        const double* t = RMC_DELAY_T(m, k);
+        while (m->rmc_delay_n[k] > 1 && t[m->rmc_delay_n[k] - 1] > start) --m->rmc_delay_n[k];
+    }
+    m->rmc_delay_floor = start;
+}
+/* An accepted point: what lies after it is gone (a probe past an interval's
+   end, whose state was restored), it is committed, and no restart goes before
+   it. -1 error */
+static int rmc_delay_accept(ModelInstance* m, int kind) {
+    rmc_delay_begin(m, m->time);
+    return rmc_delay_commit(m, kind);
+}
+/* Whether channel k's run [j, end] is a jump, and the first index after it. */
+static bool rmc_delay_jump(const double* t, const double* v, size_t n, size_t j, size_t* end) {
+    *end = j;
+    while (*end + 1 < n && t[*end + 1] == t[j]) ++*end;
+    return *end > j && memcmp(&v[j], &v[*end], sizeof(double)) != 0;
+}
+/* The event at `now` reaches the jumps that arrive there: from here on their
+   right sides are read. */
+static void rmc_delay_cross(ModelInstance* m, double now) {
+    for (size_t k = 0; k != RMC_DELAYS; ++k) {
+        const double* t = RMC_DELAY_T(m, k); const double* v = RMC_DELAY_V(m, k);
+        size_t n = m->rmc_delay_n[k], end = 0;
+        for (size_t j = 0; j < n; j = end + 1) {
+            if (!rmc_delay_jump(t, v, n, j, &end)) continue;
+            double at = t[j] + m->rmc_delay_time[k];
+            if ((at < now || rmc_time_match(at, now)) && t[j] > m->rmc_delay_crossed[k]) m->rmc_delay_crossed[k] = t[j];
+        }
+    }
+}
+/* The earliest arrival of a jump after `current` and within `target`
+   (delay.rs discrete_delay_root, as a time event: the delay times follow
+   parameters, so a jump at s arrives at s + delayTime). */
+static bool rmc_delay_next(const ModelInstance* m, double current, double target, double* event) {
+    bool found = false;
+    for (size_t k = 0; k != RMC_DELAYS; ++k) {
+        const double* t = RMC_DELAY_T(m, k); const double* v = RMC_DELAY_V(m, k);
+        size_t n = m->rmc_delay_n[k], end = 0;
+        for (size_t j = 0; j < n; j = end + 1) {
+            if (!rmc_delay_jump(t, v, n, j, &end) || t[j] <= m->rmc_delay_crossed[k]) continue;
+            double at = t[j] + m->rmc_delay_time[k];
+            if (rmc_time_in_window(at, current, target) && !rmc_time_match(at, current) && (!found || at < *event)) { *event = at; found = true; }
+        }
+    }
+    return found;
+}
+{%- endif %}
 {%- endmacro %}
 
 {%- macro scalar_events(solve, fmi, prefix) %}
@@ -333,8 +573,10 @@ static {{ prefix }}Status rmc_dynamic_instants(const ModelInstance* m, double* v
     return {{ prefix }}OK;
 }
 {%- endif %}
+{{ delay_runtime(solve, fmi, prefix) }}
 /* runtime/schedule.rs next_stop: the earliest time event after `current` and
-   within `target`, instants, dynamic instants and clock ticks alike. */
+   within `target`, instants, dynamic instants and clock ticks alike{% if fmi.delays > 0 %}, and
+   the arrivals of the delayed jumps{% endif %}. */
 static RmcNext rmc_next_time_event(const ModelInstance* m, double current, double target, double* event) {
     (void)m;
     bool found = false;
@@ -349,6 +591,10 @@ static RmcNext rmc_next_time_event(const ModelInstance* m, double current, doubl
         double at = dynamic[k];
         if (isfinite(at) && at > current && !rmc_time_match(at, current) && (at < target || rmc_time_match(at, target)) && (!found || at < *event)) { *event = at; found = true; }
     }
+{%- endif %}
+{%- if fmi.delays > 0 %}
+    double arrival = 0.0;
+    if (rmc_delay_next(m, current, target, &arrival) && (!found || arrival < *event)) { *event = arrival; found = true; }
 {%- endif %}
     for (size_t k = 0; k != RMC_CLOCKS; ++k) {
         double at = 0.0;
@@ -1181,6 +1427,11 @@ static {{ prefix }}Status rmc_events_update_at(ModelInstance* m, bool* states_ch
         m->rmc_override_count = 0;
     }
     m->rmc_right_valid = false;
+{%- if fmi.delays > 0 %}
+    /* delay.rs hold_accepted_history_to: the entry is the event's left limit;
+       then the jumps arriving now are read on their right side. */
+    if (m->rmc_delay_started && (rmc_delay_accept(m, RMC_DELAY_LEFT) != 0 || (rmc_delay_cross(m, m->time), rmc_delay_refresh(m)) != 0)) return {{ prefix }}Error;
+{%- endif %}
     double occurrences[{{ [nclock, 1]|max }}];
     bool clock_active = rmc_prepare_clock_lanes(m, occurrences);
     (void)clock_active;
@@ -1216,6 +1467,11 @@ static {{ prefix }}Status rmc_events_update_at(ModelInstance* m, bool* states_ch
         rmc_capture_event_entry(m);
         status = rmc_event_iterate(m, true);
     }
+{%- endif %}
+{%- if fmi.delays > 0 %}
+    /* delay.rs commit_event: the settled values are the right limit (the
+       first history point after the initial event). */
+    if (status == {{ prefix }}OK && rmc_delay_accept(m, RMC_DELAY_RIGHT) != 0) status = {{ prefix }}Error;
 {%- endif %}
     if (states_changed) *states_changed = memcmp(states, m->y, sizeof(states)) != 0;
     m->rmc_entry_captured = false;
@@ -1559,7 +1815,9 @@ static {{ prefix }}Status rmc_cs_advance(ModelInstance* m, double start, double 
 {%- if fmi.accepted_assertions %}
         bool endpoint_settled = false;
 {%- endif %}
+        m->rmc_event_end = at_event ? t + h : NAN;
         {{ prefix }}Status interval = rmc_cs_interval(m, t, h, at_event, &advanced{% if skip_history %}, &history_ready{% endif %}{% if fmi.accepted_assertions %}, &endpoint_settled{% endif %});
+        m->rmc_event_end = NAN;
         if (interval != {{ prefix }}OK) return interval == {{ prefix }}Discard ? {{ prefix }}Discard : {{ prefix }}Error;
         t = advanced == end - t ? end : t + advanced;
 {%- if fmi.accepted_assertions %}
@@ -1606,7 +1864,9 @@ static {{ prefix }}Status rmc_homotopy_solve(ModelInstance* m) {
 }
 static {{ prefix }}Status rmc_initialize_homotopy(ModelInstance* m) {
     const double first_step = 0.125, min_step = 1.0 / 16384.0;
-    double* saved = (double*)malloc(4 * sizeof(double) * (Y_LEN + P_LEN));
+    /* The instance's allocator: FMI 2's allocateMemory where the importer
+       gives one. */
+    double* saved = rmc_instance_allocate(m, 4 * ((size_t)Y_LEN + (size_t)P_LEN), sizeof(double));
     if (!saved) return {{ prefix }}Error;
     double *y0 = saved, *p0 = y0 + Y_LEN, *yc = p0 + P_LEN, *pc = yc + Y_LEN;
     memcpy(y0, m->y, sizeof(double) * Y_LEN); memcpy(p0, m->p, sizeof(double) * P_LEN);
@@ -1634,7 +1894,7 @@ static {{ prefix }}Status rmc_initialize_homotopy(ModelInstance* m) {
         RMC_LOG(m, "the initial homotopy continuation did not reach the actual system");
     }
     m->p[RMC_HOMOTOPY_LAMBDA] = 1.0;
-    free(saved);
+    rmc_instance_free(m, saved);
     return status;
 }
 {%- endif %}
