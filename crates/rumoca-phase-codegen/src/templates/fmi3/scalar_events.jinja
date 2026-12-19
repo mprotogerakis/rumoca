@@ -237,6 +237,16 @@ static bool rmc_value_changed(double before, double after, double tol) {
     double scale = fmax(1.0, fmax(fabs(before), fabs(after)));
     return fabs(before - after) > fabs(tol) * scale;
 }
+/* The tolerance of an event iteration's change tests. An importer that
+   defines none gets the projection's own convergence tolerance: a coordinate
+   the projection moves by less than it converges to is unchanged, so the
+   rounding of its Newton steps cannot keep an iteration from settling. */
+static double rmc_change_tolerance(const ModelInstance* m) {
+#ifdef RMC_TOL
+    if (!(m->tolerance > 0.0)) return RMC_TOL;
+#endif
+    return m->tolerance;
+}
 static bool rmc_root_overridden(const ModelInstance* m, size_t root) {
     for (size_t k = 0; k < m->rmc_override_count; ++k) if (m->rmc_override_root[k] == root) return true;
     return false;
@@ -457,7 +467,7 @@ static {{ prefix }}Status rmc_event_projection(ModelInstance* m, bool* changed) 
     double before[Y_LEN];
     memcpy(before, m->y, sizeof(m->y));
     if (refresh_algebraics(m) != {{ prefix }}OK) return {{ prefix }}Error;
-    for (size_t k = 0; k < Y_LEN; ++k) if (rmc_value_changed(before[k], m->y[k], m->tolerance)) { *changed = true; break; }
+    for (size_t k = 0; k < Y_LEN; ++k) if (rmc_value_changed(before[k], m->y[k], rmc_change_tolerance(m))) { *changed = true; break; }
     return {{ prefix }}OK;
 }
 
@@ -789,7 +799,7 @@ static bool rmc_on_surface(const ModelInstance* m, RmcSurface* s) {
             same = memcmp(entry + Y_LEN + rmc_surface_runs[j].packed, m->p + rmc_surface_runs[j].source,
                           rmc_surface_runs[j].count * sizeof(double)) == 0;
 {%- endif %}
-        for (size_t i = 0; same && i < Y_LEN; ++i) same = !rmc_value_changed(entry[i], m->y[i], m->tolerance);
+        for (size_t i = 0; same && i < Y_LEN; ++i) same = !rmc_value_changed(entry[i], m->y[i], rmc_change_tolerance(m));
         repeats = same;
     }
     double* slot = s->data + s->head * s->width;

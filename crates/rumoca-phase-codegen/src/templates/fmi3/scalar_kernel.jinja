@@ -756,7 +756,7 @@ RMC_API void rmc_finish_assertion_observation(RmcModelAssertionContext* context,
 {%- if compare %}
       if (!history && memcmp(target, source, {{ run.count }} * sizeof(double)) != 0)
           for (size_t lane = 0; lane < {{ run.count }} && !history; ++lane)
-              history = rmc_value_changed(target[lane], source[lane], m->tolerance);
+              history = rmc_value_changed(target[lane], source[lane], rmc_change_tolerance(m));
 {%- endif %}
 {%- if run.count == 1 %}
       *target = *source; }
