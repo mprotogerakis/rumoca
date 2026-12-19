@@ -580,15 +580,33 @@ impl FmiCCodegenView {
         let metadata = self.metadata();
         let states = u32::try_from(metadata.state_variable_indices().len()).ok()?;
         let indicators = u32::try_from(self.event_indicator_roots().len()).ok()?;
-        metadata
-            .derivative_value_reference_base_fmi3()
+        self.derivative_value_reference_base()
             .checked_add(states)?
             .checked_add(indicators)
     }
 
     /// Borrow the declaration inventory admitted by this exact C profile.
+    ///
+    /// The delay-bearing kernel's derived `rumoca.maxStepDuration` local is
+    /// left out: it is the inventory's last entry and has no storage, and the
+    /// C kernel bounds its own co-simulation steps by the delay times. The
+    /// derivative value references follow the published entries directly.
     pub fn variables(&self) -> &[super::FmiVariable] {
-        self.metadata().variables()
+        let variables = self.metadata().variables();
+        match variables.split_last() {
+            Some((last, rest))
+                if matches!(last.backing(), super::FmiValueBacking::MaxStepDuration) =>
+            {
+                rest
+            }
+            _ => variables,
+        }
+    }
+
+    fn derivative_value_reference_base(&self) -> u32 {
+        // Time is 0 and the entries are 1..=N; the inventory's length
+        // already fit FMI's 32 bits with the local.
+        u32::try_from(self.variables().len() + 1).unwrap_or(u32::MAX)
     }
 
     /// Discrete value rows recomputed by the admitted public getter.
@@ -662,14 +680,14 @@ impl FmiCCodegenView {
         }
         entries.serialize_entry(
             "variables",
-            &super::metadata_projection::SerializedFmiVariables::borrowing(metadata.variables()),
+            &super::metadata_projection::SerializedFmiVariables::borrowing(self.variables()),
         )?;
         entries.serialize_entry("enumerations", &metadata.enumerations())?;
         entries.serialize_entry("state_variable_indices", metadata.state_variable_indices())?;
         entries.serialize_entry("state_reinitializations", &self.state_reinitializations)?;
         entries.serialize_entry(
             "derivative_value_reference_base_fmi3",
-            &metadata.derivative_value_reference_base_fmi3(),
+            &self.derivative_value_reference_base(),
         )?;
         entries.serialize_entry(
             "assertions",
@@ -689,7 +707,21 @@ impl FmiCCodegenView {
                 _ => None,
             },
         )?;
-        let no_assertion_memories = self.discrete_order.memories.is_empty();
+        // A delayed value is a parameter slot the C kernel rewrites at every
+        // evaluation (rmc_delay_refresh), so no reuse may treat the parameters
+        // as held across an interval or a trial.
+        let delays = self.problem().events.delays.value_parameter_indices.len();
+        entries.serialize_entry("delays", &delays)?;
+        let layout = &self.problem().solve_layout;
+        entries.serialize_entry(
+            "delays_read_algebraics",
+            &self
+                .problem()
+                .events
+                .delays
+                .reads_solver_slots_from(layout.state_scalar_count(), layout.solver_scalar_count()),
+        )?;
+        let no_assertion_memories = self.discrete_order.memories.is_empty() && delays == 0;
         let held_interval = no_assertion_memories
             && matches!(self.profile, Profile::ScalarEvents(..))
             && !indicator_roots.is_empty()
@@ -722,8 +754,9 @@ impl FmiCCodegenView {
         });
         entries.serialize_entry("live_interval_history_runs", &live_interval_history_runs)?;
         let structural = &self.artifacts().continuous.structural;
-        let retain_trial_static =
-            self.fixed_step.is_none() && self.problem().retains_static_trial_refresh(structural);
+        let retain_trial_static = self.fixed_step.is_none()
+            && delays == 0
+            && self.problem().retains_static_trial_refresh(structural);
         entries.serialize_entry("retain_trial_static_refresh", &retain_trial_static)?;
         entries.serialize_entry(
             "replay_trial_assignments",
@@ -739,13 +772,14 @@ impl FmiCCodegenView {
             "accepted_assertions",
             &self.discrete_order.accepted_actions.contains(&true),
         )?;
-        self.serialize_assertion_refresh(entries, held_interval)
+        self.serialize_assertion_refresh(entries, held_interval, delays == 0)
     }
 
     fn serialize_assertion_refresh<M: SerializeMap>(
         &self,
         entries: &mut M,
         held_interval: bool,
+        delay_free: bool,
     ) -> Result<(), M::Error> {
         let parameter_reuse =
             crate::ParameterAssertionReuse::derive_for_observed_binding_commits(self.model());
@@ -755,7 +789,8 @@ impl FmiCCodegenView {
         let needs_direct_completion = discharged
             .as_ref()
             .is_some_and(|proof| proof.requires_direct_completion());
-        let reuse_public_refresh = matches!(self.profile, Profile::ScalarEvents(..))
+        let reuse_public_refresh = delay_free
+            && matches!(self.profile, Profile::ScalarEvents(..))
             && self
                 .problem()
                 .reuses_public_observation_refresh(&self.artifacts().continuous.structural);
@@ -789,16 +824,21 @@ impl Serialize for FmiCCodegenView {
 impl FmiCCodegenView {
     /// The root output each FMI event-indicator position reads, in position
     /// order (the Solve IR indicator table; ME-EVENT-005).
+    ///
+    /// A delay channel's transported-discontinuity root is not among them: the
+    /// C kernel schedules a transported jump as a time event instead.
     fn event_indicator_roots(&self) -> Vec<usize> {
         let Profile::ScalarEvents(view, _) = &self.profile else {
             return Vec::new();
         };
+        let model_roots = view.model.problem.events.root_conditions.output_count();
         view.event_indicators
             .plan()
             .entries()
             .iter()
             .filter_map(|entry| match entry.reading() {
-                super::IndicatorReading::RootValue { index } => Some(index),
+                super::IndicatorReading::RootValue { index } if index < model_roots => Some(index),
+                super::IndicatorReading::RootValue { .. } => None,
                 super::IndicatorReading::DeadlineDistance { .. } => None,
             })
             .collect()

@@ -61,6 +61,16 @@
 {%- if fmi.scalar_events.entry.full_parameters %}
     ARRAY(F64, rmc_entry_p)
 {%- endif %}
+{%- if fmi.delays > 0 %}
+    ARRAY(F64, rmc_delay_t)
+    ARRAY(F64, rmc_delay_v)
+    ARRAY(SIZE, rmc_delay_n)
+    ARRAY(F64, rmc_delay_crossed)
+    ARRAY(F64, rmc_delay_time)
+    SCALAR(F64, rmc_delay_floor)
+    SCALAR(F64, rmc_delay_step)
+    SCALAR(BOOL, rmc_delay_started)
+{%- endif %}
     SCALAR(BOOL, rmc_entry_captured)
     SCALAR(BOOL, rmc_initial_event)
     SCALAR(F64, rmc_scan)

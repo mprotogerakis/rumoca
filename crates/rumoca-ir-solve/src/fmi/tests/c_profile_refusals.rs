@@ -131,24 +131,28 @@ fn homotopy_initialization_is_admitted() {
 }
 
 /// An initialization residual beside a delay: `delay(u, ...) = u` while
-/// initializing (MLS §3.7.2), so the shared kernel's initialization admits it
-/// for a Solve target, and the FMI C profile still refuses the delay itself
-/// as a runtime event.
+/// initializing (MLS §3.7.2), so the shared kernel's initialization admits it,
+/// and the C profile executes the delay's history afterwards.
 #[test]
-fn delays_in_initialization_are_refused_only_as_runtime_events() {
-    let with_delay = |model: &mut SolveModel| {
-        one_initial_row(model, SETTLED);
-        let (delayed, _) = super::max_step_duration_local::delay_bearing_model_with_one_run();
-        model.problem.events.delays = delayed.problem.events.delays;
-    };
-    assert_refused(
-        "the C profile cannot execute delays or terminal events",
-        with_delay,
-    );
-    let (mut model, _) = super::max_step_duration_local::delay_bearing_model_with_one_run();
-    with_delay(&mut model);
+fn delays_in_initialization_are_admitted() {
+    let (mut model, input) = super::max_step_duration_local::delay_bearing_model_with_one_run();
+    one_initial_row(&mut model, SETTLED);
     crate::fmi::SolveBindingExecution::checked(&model)
         .expect("the shared initialization holds each delayed value at its source");
+    FmiComponent::construct(model, vec![input])
+        .expect("the fixture is a checked component")
+        .into_codegen_view()
+        .try_c()
+        .expect("the C profile executes delays");
+}
+
+/// `terminate(...)` has no execution in the generated C yet.
+#[test]
+fn terminal_events_are_refused() {
+    assert_refused("the C profile cannot execute terminal events", |model| {
+        model.problem.events.has_terminal_event = true;
+        model.problem.solve_layout.terminal_event_parameter_index = Some(0);
+    });
 }
 
 #[test]

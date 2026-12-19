@@ -87,6 +87,18 @@ equation
   end when;
 end StartedLocal;
 
+model DelayedLag
+  parameter Real T = 0.3;
+  Real x(start = 0, fixed = true);
+  Real u = if time < 0.45 then 0 else 1;
+  Real xd = delay(x, T);
+  Real ud = delay(u, T);
+  Real z(start = 0, fixed = true);
+equation
+  der(x) = u - x;
+  der(z) = xd - z;
+end DelayedLag;
+
 model HomotopyRoot
   Real x(start = -2);
   Real s(start = 0, fixed = true);
@@ -240,6 +252,8 @@ fn generated_state_event_c_compiles_without_warnings_when_optimized() {
         ("DynamicDeadline", "fmi3"),
         ("HomotopyRoot", "fmi2"),
         ("HomotopyRoot", "fmi3"),
+        ("DelayedLag", "fmi2"),
+        ("DelayedLag", "fmi3"),
     ] {
         let (sources, units) = render(work.path(), model, target);
         for (level, unit) in ["-O2", "-O3"]

@@ -95,11 +95,8 @@ end ClockedTargetDemo;
         .expect("clocked target demo should compile")
 }
 
-/// A model whose delay history the generated FMI C does not implement.
-///
-/// Both built-in FMI targets declare `runtime_events = false`, so this is
-/// the shape their capability gate exists to stop (SPEC_0044 §8, dated
-/// disposition 2026-08-18).
+/// A model with a delay, whose history the generated FMI C keeps.
+#[cfg(feature = "fmi")]
 fn compile_delayed_target_demo() -> CompilationResult {
     let source = r#"
 model FmiDelayedDecay
@@ -113,6 +110,49 @@ end FmiDelayedDecay;
         .model("FmiDelayedDecay")
         .compile_str(source, "FmiDelayedDecay.mo")
         .expect("delayed target demo should compile")
+}
+
+/// A model calling an external function, which the generated FMI C does not
+/// link: both built-in FMI targets declare `external_functions = false`, so
+/// this is the shape their capability gate exists to stop.
+fn compile_external_target_demo() -> CompilationResult {
+    let source = r#"
+model FmiExternalDecay
+  function rate
+    input Real u;
+    output Real y;
+  external "C" y = sin(u);
+  end rate;
+  Real x(start = 1.0);
+equation
+  der(x) = -rate(x);
+end FmiExternalDecay;
+"#;
+
+    Compiler::new()
+        .model("FmiExternalDecay")
+        .compile_str(source, "FmiExternalDecay.mo")
+        .expect("external target demo should compile")
+}
+
+/// A model that ends its own run, which the generated FMI C refuses.
+#[cfg(feature = "fmu-packaging")]
+fn compile_terminating_target_demo() -> CompilationResult {
+    let source = r#"
+model FmiTerminatingDecay
+  Real x(start = 1.0);
+equation
+  der(x) = -x;
+  when x < 0.5 then
+    terminate("half way");
+  end when;
+end FmiTerminatingDecay;
+"#;
+
+    Compiler::new()
+        .model("FmiTerminatingDecay")
+        .compile_str(source, "FmiTerminatingDecay.mo")
+        .expect("terminating target demo should compile")
 }
 
 /// A model with one state event and its relation memory.
@@ -130,29 +170,6 @@ end FmiSwitchedDecay;
         .model("FmiSwitchedDecay")
         .compile_str(source, "FmiSwitchedDecay.mo")
         .expect("switched target demo should compile")
-}
-
-/// A model whose time event lies outside the generated FMI C profile.
-#[cfg(feature = "fmu-packaging")]
-fn compile_time_event_target_demo() -> CompilationResult {
-    let source = r#"
-model FmiDynamicTimeEvent
-  Real deadline(start = 1.0, fixed = true);
-  Integer n(start = 0, fixed = true);
-equation
-  when time > 0.3 then
-    deadline = time + 1.0;
-  end when;
-  when time >= pre(deadline) then
-    n = pre(n) + 1;
-  end when;
-end FmiDynamicTimeEvent;
-"#;
-
-    Compiler::new()
-        .model("FmiDynamicTimeEvent")
-        .compile_str(source, "FmiDynamicTimeEvent.mo")
-        .expect("time-event target demo should compile")
 }
 
 #[cfg(feature = "fmi")]
@@ -175,20 +192,37 @@ fn command_available(command: &str) -> bool {
     Command::new(command).arg("--version").output().is_ok()
 }
 
-/// The in-memory render entry point rejects a delayed model at the
+/// The in-memory render entry point rejects an external function at the
 /// capability gate, before a renderer for it exists.
 ///
-/// The gate's typed feature id is what proves the ordering: the checked FMI
-/// component of such a model has no event-free type-state either, so if the
-/// renderer had been resolved first the failure would carry that narrowing
+/// The gate's typed feature id is what proves the ordering: if the renderer
+/// had been resolved first the failure would carry the component's own
 /// rejection instead.
 #[test]
-fn fmi_targets_reject_a_delayed_model_before_constructing_a_renderer() {
+fn fmi_targets_reject_an_external_function_before_constructing_a_renderer() {
     assert_gate_refuses_first(
-        &compile_delayed_target_demo(),
-        "FmiDelayedDecay",
-        "unsupported-feature:runtime_events",
+        &compile_external_target_demo(),
+        "FmiExternalDecay",
+        "unsupported-feature:external_functions",
     );
+}
+
+/// MLS §3.7.2.1: a delay renders with its history in the scalar event
+/// profile.
+#[cfg(feature = "fmi")]
+#[test]
+fn fmi_targets_render_a_delayed_model() {
+    let result = compile_delayed_target_demo();
+    for target in ["fmi2", "fmi3"] {
+        let files = match render_target_files(&result, "FmiDelayedDecay", target, None) {
+            Ok(files) => files,
+            Err(error) => panic!("{target}: {error:#}"),
+        };
+        let Some(model) = files.iter().find(|file| file.path.ends_with("model.c")) else {
+            panic!("{target} renders model.c");
+        };
+        assert!(model.content.contains("rmc_delay_refresh"), "{target}");
+    }
 }
 
 /// ME-EVENT-002: a state event with relation memory is admitted to the
@@ -261,42 +295,13 @@ fn native_and_prepared_packages_refuse_per_file_modes_before_writes() {
 
 #[cfg(feature = "fmu-packaging")]
 #[test]
-fn fmi_packaging_rejects_a_delayed_model_before_writing_any_output() {
-    let result = compile_delayed_target_demo();
-
-    for target in ["fmi2", "fmi3"] {
-        let out_dir = tempfile::tempdir().expect("temp output dir");
-        let error = compile_packaged_target(
-            &result,
-            "FmiDelayedDecay",
-            target,
-            out_dir.path().to_path_buf(),
-        )
-        .expect_err("an FMI package must reject a delay-bearing model");
-        let message = format!("{error:#}");
-        assert!(
-            message.contains("unsupported-feature:runtime_events"),
-            "{target}: {message}"
-        );
-        assert_eq!(
-            std::fs::read_dir(out_dir.path())
-                .expect("read temp output dir")
-                .count(),
-            0,
-            "{target} must reject a delay-bearing model before writing any artifact"
-        );
-    }
-}
-
-#[cfg(feature = "fmu-packaging")]
-#[test]
 fn fmi_packaging_rejects_out_of_profile_events_before_writing_any_output() {
-    let result = compile_time_event_target_demo();
+    let result = compile_terminating_target_demo();
     for target in ["fmi2", "fmi3"] {
         let out_dir = tempfile::tempdir().expect("temp output dir");
         let error = compile_packaged_target(
             &result,
-            "FmiDynamicTimeEvent",
+            "FmiTerminatingDecay",
             target,
             out_dir.path().to_path_buf(),
         )
@@ -309,7 +314,7 @@ fn fmi_packaging_rejects_out_of_profile_events_before_writing_any_output() {
         );
         assert!(
             format!("{error:#}")
-                .contains("the C profile cannot execute dynamic or scheduled-root time events"),
+                .contains("the C profile executes only assertion and warning event actions"),
             "{target}: {error:#}"
         );
         assert_eq!(
