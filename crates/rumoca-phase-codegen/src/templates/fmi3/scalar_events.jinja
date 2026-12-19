@@ -314,8 +314,27 @@ static RmcNext rmc_clock_next(size_t clock, double committed, double current, do
     }
     return RMC_EVENT_UNRESOLVED;
 }
+{%- set ndynamic = solve.events.dynamic_time_event_plan.output_count %}
+{%- if ndynamic > 0 %}
+/* solve_events.rs dynamic_time_event_row_values: the instants of the dynamic
+   time events. Each is arithmetic over the parameters (`entered + wait`), so it
+   moves only at an event; it is computed wherever the next event is sought. */
+#define RMC_DYNAMIC_INSTANTS {{ ndynamic }}
+static {{ prefix }}Status rmc_dynamic_instants(const ModelInstance* m, double* values) {
+    (void)m;
+{%- for program in solve.events.dynamic_time_event_plan.programs %}
+    {
+    double r[{{ program.temporary_count if program.temporary_count > 0 else 1 }}]; (void)r;
+{%- for op in program.ops %}
+{{ scalar_op(op, "values", prefix ~ "Error") }}
+{%- endfor %}
+    }
+{%- endfor %}
+    return {{ prefix }}OK;
+}
+{%- endif %}
 /* runtime/schedule.rs next_stop: the earliest time event after `current` and
-   within `target`, instants and clock ticks alike. */
+   within `target`, instants, dynamic instants and clock ticks alike. */
 static RmcNext rmc_next_time_event(const ModelInstance* m, double current, double target, double* event) {
     (void)m;
     bool found = false;
@@ -323,6 +342,14 @@ static RmcNext rmc_next_time_event(const ModelInstance* m, double current, doubl
         double at = rmc_time_instant[k];
         if (at > current && !rmc_time_match(at, current) && (at < target || rmc_time_match(at, target)) && (!found || at < *event)) { *event = at; found = true; }
     }
+{%- if ndynamic > 0 %}
+    double dynamic[RMC_DYNAMIC_INSTANTS];
+    if (rmc_dynamic_instants(m, dynamic) != {{ prefix }}OK) return RMC_EVENT_UNRESOLVED;
+    for (size_t k = 0; k != RMC_DYNAMIC_INSTANTS; ++k) {
+        double at = dynamic[k];
+        if (isfinite(at) && at > current && !rmc_time_match(at, current) && (at < target || rmc_time_match(at, target)) && (!found || at < *event)) { *event = at; found = true; }
+    }
+{%- endif %}
     for (size_t k = 0; k != RMC_CLOCKS; ++k) {
         double at = 0.0;
         RmcNext next = rmc_clock_next(k, {{ "m->rmc_clock_committed[k]" if nclock > 0 else "-1.0" }}, current, target, &at);
@@ -1123,10 +1150,18 @@ static {{ prefix }}Status rmc_events_initialize(ModelInstance* m) {
 /* runtime/schedule.rs coincident_scheduled_event: an event at a static instant
    is observed at its right limit unless a clock ticks there (EventEntry wins
    the merge of the two owners' pre modes). */
-static bool rmc_observes_right_limit(double t, bool clock_active) {
+static bool rmc_observes_right_limit(const ModelInstance* m, double t, bool clock_active) {
+    (void)m;
     if (clock_active) return false;
     bool instant = false;
     for (size_t k = 0; k != RMC_TIME_INSTANTS; ++k) instant |= rmc_time_match(rmc_time_instant[k], t);
+{%- if ndynamic > 0 %}
+    /* schedule.rs dynamic_time_event: a dynamic instant is observed at its
+       right limit too; read at the event's entry, before it moves. */
+    double dynamic[RMC_DYNAMIC_INSTANTS];
+    if (rmc_dynamic_instants(m, dynamic) == {{ prefix }}OK)
+        for (size_t k = 0; k != RMC_DYNAMIC_INSTANTS; ++k) instant |= rmc_time_match(dynamic[k], t);
+{%- endif %}
     return instant;
 }
 {%- endif %}
@@ -1149,11 +1184,14 @@ static {{ prefix }}Status rmc_events_update_at(ModelInstance* m, bool* states_ch
     double occurrences[{{ [nclock, 1]|max }}];
     bool clock_active = rmc_prepare_clock_lanes(m, occurrences);
     (void)clock_active;
+{%- if ev.entry.full_parameters %}
+    bool right_limit = !initial && rmc_observes_right_limit(m, m->time, clock_active);
+{%- endif %}
     {{ prefix }}Status status = rmc_event_iterate(m, !initial);
 {%- if ev.entry.full_parameters %}
     /* event_boundary.rs apply_event_right_limit: the right limit observes the
        same event, so it starts again from the event-entry discrete values. */
-    if (status == {{ prefix }}OK && !initial && rmc_observes_right_limit(m->time, clock_active)) {
+    if (status == {{ prefix }}OK && right_limit) {
         m->rmc_anchor = m->time; m->rmc_right = nextafter(m->time, DBL_MAX); m->rmc_right_valid = true;
         memcpy(m->p, m->rmc_entry_p, sizeof(m->p));
 #if defined(RMC_OWNED_ASSERTION_EPOCHS)

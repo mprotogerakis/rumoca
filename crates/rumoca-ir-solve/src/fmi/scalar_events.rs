@@ -272,7 +272,7 @@ fn scalar_event_profile_inner(
         entry: entry::EventEntryStorage::new(
             &pre_bindings,
             &events.condition_memory_parameter_indices,
-            !events.scheduled_time_events.is_empty(),
+            !events.scheduled_time_events.is_empty() || !events.dynamic_time_event_rhs.is_empty(),
         ),
         pre_bindings,
         pre_commit_needs_snapshot,
@@ -588,6 +588,30 @@ fn intermediates_settle_with_the_event(problem: &SolveProblem) -> bool {
         })
 }
 
+/// Whether the C kernel computes every dynamic time event's instant: each
+/// deadline row is arithmetic over parameter storage (`entered + wait`), so its
+/// instant changes only at an event, as the parameters do. The kernel evaluates
+/// the rows wherever it looks for the next time event; a row that reads a
+/// solver coordinate or time is a moving deadline it does not schedule.
+fn executable_deadlines(block: &crate::ScalarProgramBlock) -> bool {
+    matches!(
+        block.output_placements(),
+        crate::ScalarOutputPlacementView::Dense { .. }
+    ) && block.programs().iter().flatten().all(|op| {
+        matches!(
+            op,
+            LinearOp::Const { .. }
+                | LinearOp::LoadP { .. }
+                | LinearOp::Move { .. }
+                | LinearOp::Unary { .. }
+                | LinearOp::Binary { .. }
+                | LinearOp::Compare { .. }
+                | LinearOp::Select { .. }
+                | LinearOp::StoreOutput { .. }
+        )
+    })
+}
+
 fn refuse_unsupported_owners(problem: &SolveProblem) -> Result<(), &'static str> {
     let events = &problem.events;
     let discrete = &problem.discrete;
@@ -598,8 +622,8 @@ fn refuse_unsupported_owners(problem: &SolveProblem) -> Result<(), &'static str>
         return Err("the C profile executes clocks only through guarded assignments");
     }
     if !events.scheduled_root_conditions.is_empty()
-        || !events.dynamic_time_event_rhs.is_empty()
         || !events.dynamic_time_event_names.is_empty()
+        || !executable_deadlines(&events.dynamic_time_event_rhs)
     {
         return Err("the C profile cannot execute dynamic or scheduled-root time events");
     }
