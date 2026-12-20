@@ -1566,6 +1566,11 @@ static {{ prefix }}Status rmc_events_update_at(ModelInstance* m, bool* states_ch
 #if defined(RMC_OWNED_ASSERTION_EPOCHS)
         if (m->rmc_assertion_entry_stale) rmc_restore_assertion_epoch(m);
 #endif
+{%- if fmi.delays > 0 %}
+        /* The entry was captured before the jumps arriving now were crossed:
+           its delayed values are their left sides, so read them again. */
+        if (rmc_delay_refresh(m) != 0) return {{ prefix }}Error;
+{%- endif %}
         status = rmc_event_iterate(m, true);
     }
 {%- endif %}

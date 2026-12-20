@@ -209,6 +209,28 @@ equation
   der(z) = ud;
 end DelayedRamp;
 
+model DelayArrivesAtTimeEvent
+  Real u = if time < 1 then 0 else 1;
+  Real d = delay(u, 1);
+  discrete Real m(start = -1, fixed = true);
+equation
+  when time >= 2 then
+    m = d;
+  end when;
+end DelayArrivesAtTimeEvent;
+
+model DelayArrivesAtDynamicEvent
+  Real u = if time < 1 then 0 else 1;
+  Real d = delay(u, 1);
+  discrete Real due(start = 2, fixed = true);
+  discrete Real m(start = -1, fixed = true);
+equation
+  when time >= due then
+    m = d;
+    due = pre(due) + 10;
+  end when;
+end DelayArrivesAtDynamicEvent;
+
 model DelayedSwitch
   Boolean on;
   Real x(start = 40, fixed = true);
@@ -836,6 +858,27 @@ fn packaged_fmi_delays_match_the_simulation() {
         input: &[],
         reference: Reference::Simulation,
     }]);
+}
+
+/// A jump `delay(u, 1)` transports arrives at t = 2, the instant a `when` on
+/// time fires, static or dynamic (`time >= due`): the `when` reads the jump's
+/// right side, `m = 1`. The event is observed at its right limit, which starts
+/// again from the event's entry, captured before the jump was crossed; it read
+/// the left side there, `m = 0`, while `d` was already 1.
+#[test]
+fn packaged_fmi_a_delayed_jump_arriving_at_a_time_event_is_read_on_its_right_side() {
+    let case = |model, variables| Case {
+        model,
+        variables,
+        stop: 3.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    };
+    assert_cases_agree(&[
+        case("DelayArrivesAtTimeEvent", &["d", "m"]),
+        case("DelayArrivesAtDynamicEvent", &["d", "m"]),
+    ]);
 }
 
 /// MLS §8.6 starts of discretes: `pre(on) = true`, a discrete a sampled `when`
