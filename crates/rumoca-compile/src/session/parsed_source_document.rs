@@ -72,6 +72,12 @@ impl ParsedSourceDocument {
         &self.definition
     }
 
+    /// The definition, shared: a caller that keeps a library's documents
+    /// takes them without copying their trees.
+    pub fn into_definition(self) -> Arc<ast::StoredDefinition> {
+        self.definition
+    }
+
     pub(crate) fn from_parsed(
         uri: String,
         source: Arc<str>,
