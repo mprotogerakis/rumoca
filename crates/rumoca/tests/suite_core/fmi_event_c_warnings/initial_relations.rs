@@ -25,6 +25,32 @@ fn generated_fmi_c_admits_a_start_set_before_initialization() {
     run_driver("StartedLocal", STARTED_DRIVER);
 }
 
+/// MLS §8.6: a discrete an initial equation fixes (`held = 0.3`), or whose
+/// `pre` value one fixes (`pre(n) = n0`), starts from that value, not from its
+/// start. Such a variable is `initial="calculated"`, without a start, and an
+/// importer's set is refused: it was declared exact, accepted, and overwritten
+/// while initializing.
+#[test]
+fn generated_fmi_c_refuses_a_start_an_initial_equation_fixes() {
+    run_driver("FixedDiscreteStarts", FIXED_STARTS_DRIVER);
+    for target in ["fmi2", "fmi3"] {
+        let work = tempfile::tempdir().unwrap();
+        let (sources, _) = render(work.path(), "FixedDiscreteStarts", target);
+        let xml = std::fs::read_to_string(sources.parent().unwrap().join("modelDescription.xml"))
+            .unwrap();
+        for name in ["held", "n"] {
+            let at = xml
+                .find(&format!(" name=\"{name}\" "))
+                .unwrap_or_else(|| panic!("{target} declares {name}"));
+            let declaration = &xml[at..at + xml[at..].find("</").unwrap()];
+            assert!(
+                declaration.contains("initial=\"calculated\"") && !declaration.contains("start="),
+                "{target} {name}: {declaration}"
+            );
+        }
+    }
+}
+
 /// `homotopy(actual, simplified)` (MLS §3.7.4.3): the initialization walks
 /// from the simplified system (`x = 2`) to the actual one (`x^3 - 4x - 1 = 0`)
 /// and ends on the root that path reaches, 2.1149..., where a cold solve of the
@@ -55,6 +81,7 @@ fn run_driver(model: &str, driver: &str) {
         let driver = driver
             .replace("@VR_HELD@", &value_reference(&xml, "held"))
             .replace("@VR_Y@", &value_reference(&xml, "y"))
+            .replace("@VR_N@", &value_reference(&xml, "n"))
             .replace("@ABI@", if target == "fmi2" { FMI2 } else { FMI3 })
             .replace("@IDENTITY@", &identity)
             .replace("@IDENTIFIER@", &identifier);
@@ -173,6 +200,35 @@ int main(void) {
     /* der(x) = -held * x from the start the importer set */
     CHECK(derivatives(c, &derivative) == 0 && derivative == -4);
     x = 1;
+    CHECK(set_states(c, &x) == 0);
+    release(c);
+    return 0;
+}
+"#;
+
+const FIXED_STARTS_DRIVER: &str = r#"
+#include <math.h>
+#include <stdio.h>
+@ABI@
+#define CHECK(c) do { if (!(c)) { printf("failed at %d\n", __LINE__); return 1; } } while (0)
+#ifdef fmi2Version
+static int set_real(Instance c, unsigned vr, double v) { fmi2ValueReference r = vr; return fmi2SetReal(c, &r, 1, &v); }
+static int set_integer(Instance c, unsigned vr, int v) { fmi2ValueReference r = vr; fmi2Integer w = v; return fmi2SetInteger(c, &r, 1, &w); }
+#else
+static int set_real(Instance c, unsigned vr, double v) { fmi3ValueReference r = vr; return fmi3SetFloat64(c, &r, 1, &v, 1); }
+static int set_integer(Instance c, unsigned vr, int v) { fmi3ValueReference r = vr; fmi3Int64 w = v; return fmi3SetInt64(c, &r, 1, &w, 1); }
+#endif
+int main(void) {
+    Instance c = instantiate("@IDENTITY@");
+    CHECK(c != NULL);
+    /* initial = calculated: the initial equations fix them, not the importer */
+    CHECK(set_real(c, @VR_HELD@, 4.0) != 0);
+    CHECK(set_integer(c, @VR_N@, 9) != 0);
+    CHECK(initialize(c));
+    double x = -1, derivative = 0;
+    CHECK(states(c, &x) == 0 && x == 1);
+    /* der(x) = -held * n * x from held = 0.3 and n = pre(n) = n0 = 5 */
+    CHECK(derivatives(c, &derivative) == 0 && fabs(derivative + 1.5) < 1e-12);
     CHECK(set_states(c, &x) == 0);
     release(c);
     return 0;

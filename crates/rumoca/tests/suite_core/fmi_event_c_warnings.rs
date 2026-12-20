@@ -87,6 +87,22 @@ equation
   end when;
 end StartedLocal;
 
+model FixedDiscreteStarts
+  parameter Integer n0 = 5;
+  Real x(start = 1, fixed = true);
+  discrete Real held(start = 7);
+  Integer n;
+initial equation
+  held = 0.3;
+  pre(n) = n0;
+equation
+  der(x) = -held * n * x;
+  when sample(1, 1) then
+    held = 2 * pre(held);
+    n = pre(n) + 1;
+  end when;
+end FixedDiscreteStarts;
+
 model DelayedLag
   parameter Real T = 0.3;
   Real x(start = 0, fixed = true);

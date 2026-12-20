@@ -74,6 +74,31 @@ fn classify_initialized_coordinates(problem: &SolveProblem, variables: &mut [Fmi
         })
         .collect();
     let structured = structured_equation_ranges(problem).collect::<Vec<_>>();
+    // MLS §8.6: a discrete an initial equation fixes (`pulseStart = 0.3`), or
+    // whose `pre` value one fixes (`pre(n) = n0`), starts from that value, which
+    // the component writes while initializing; its start is not its value.
+    let fixed_starts: std::collections::BTreeSet<_> = problem
+        .initialization
+        .update_targets()
+        .iter()
+        .filter(|slot| is_discrete_start(problem, slot))
+        .filter_map(|slot| match slot {
+            ScalarSlot::P { index, .. } => Some(*index),
+            _ => None,
+        })
+        .flat_map(|index| {
+            let source = problem
+                .solve_layout
+                .pre_param_bindings
+                .iter()
+                .find(|binding| binding.dest_p_index == index)
+                .and_then(|binding| match binding.source {
+                    crate::PreParamSource::P { index } => Some(index),
+                    crate::PreParamSource::Y { .. } => None,
+                });
+            std::iter::once(index).chain(source)
+        })
+        .collect();
     // A state whose start reads a settable parameter is assigned from it.
     let assigned: std::collections::BTreeSet<_> = problem
         .initialization
@@ -100,6 +125,7 @@ fn classify_initialized_coordinates(problem: &SolveProblem, variables: &mut [Fmi
         let calculated = match column {
             super::FmiStorageColumn::P => {
                 defined.range(range.clone()).next().is_some()
+                    || fixed_starts.range(range.clone()).next().is_some()
                     || structured
                         .iter()
                         .any(|run| range.start < run.end && run.start < range.end)
