@@ -288,6 +288,66 @@ equation
   end if;
 end BranchJacobian;
 
+model Xorshift
+  pure function x64
+    input Integer stateIn[2];
+    output Real result;
+    output Integer stateOut[2];
+  external "C" ModelicaRandom_xorshift64star(stateIn, stateOut, result);
+  end x64;
+  pure function x128
+    input Integer stateIn[4];
+    output Real result;
+    output Integer stateOut[4];
+  external "C" ModelicaRandom_xorshift128plus(stateIn, stateOut, result);
+  end x128;
+  pure function x1024
+    input Integer stateIn[33];
+    output Real result;
+    output Integer stateOut[33];
+  external "C" ModelicaRandom_xorshift1024star(stateIn, stateOut, result);
+  end x1024;
+  parameter Integer seed = -7;
+  parameter Real p = x64({seed, 3});
+  discrete Real r64(start = 0, fixed = true);
+  discrete Real r128(start = 0, fixed = true);
+  discrete Real r1024(start = 0, fixed = true);
+  discrete Integer s64[2](start = {seed, 3}, each fixed = true);
+  discrete Integer s128[4](start = {1, -2, 2147483647, -2147483648}, each fixed = true);
+  discrete Integer s1024[33](start = cat(1, {k*7919 - 100000 for k in 1:32}, {13}), each fixed = true);
+  Real x(start = 0, fixed = true);
+  Real q = p;
+equation
+  der(x) = r64 + r128 + r1024 - x;
+  when sample(0, 0.25) then
+    (r64, s64) = x64(pre(s64));
+    (r128, s128) = x128(pre(s128));
+    (r1024, s1024) = x1024(pre(s1024));
+  end when;
+end Xorshift;
+
+model ImpureStream
+  impure function setState
+    input Integer state[33];
+    input Integer id;
+  external "C" ModelicaRandom_setInternalState_xorshift1024star(state, size(state, 1), id);
+  end setState;
+  impure function draw
+    input Integer id;
+    output Real y;
+  external "C" y = ModelicaRandom_impureRandom_xorshift1024star(id);
+  end draw;
+  discrete Real r(start = 0, fixed = true);
+  discrete Integer id(start = 0, fixed = true);
+algorithm
+  when initial() then
+    setState({k*31 for k in 1:33}, 5);
+    id := 5;
+  elsewhen sample(0.1, 0.25) then
+    r := draw(pre(id));
+  end when;
+end ImpureStream;
+
 model HomotopyRoot
   Real x(start = -2);
   Real s(start = 0, fixed = true);
@@ -802,6 +862,32 @@ fn packaged_fmi_unknowns_read_inside_a_conditional_arm_are_solved() {
         input: &[],
         reference: Reference::Simulation,
     }]);
+}
+
+/// MLS 3.7 §12.9: the cataloged foreign bodies, MSL `ModelicaRandom.c`'s
+/// xorshift generators and its impure xorshift1024* stream, run in the FMU's
+/// own C and draw what the simulation draws, in a parameter binding and at
+/// events alike (C `int` states at both ends of their range included).
+#[test]
+fn packaged_fmi_draws_the_cataloged_random_generators_like_the_simulation() {
+    assert_cases_agree(&[
+        Case {
+            model: "Xorshift",
+            variables: &["r64", "r128", "r1024", "q"],
+            stop: 3.0,
+            interval: 0.25,
+            input: &[],
+            reference: Reference::Simulation,
+        },
+        Case {
+            model: "ImpureStream",
+            variables: &["r"],
+            stop: 2.0,
+            interval: 0.25,
+            input: &[],
+            reference: Reference::Simulation,
+        },
+    ]);
 }
 
 /// An assertion whose predicate reads time or a state is admitted through the

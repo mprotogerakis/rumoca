@@ -112,9 +112,8 @@ end FmiDelayedDecay;
         .expect("delayed target demo should compile")
 }
 
-/// A model calling an external function, which the generated FMI C does not
-/// link: both built-in FMI targets declare `external_functions = false`, so
-/// this is the shape their capability gate exists to stop.
+/// A model calling an external function outside the native body catalog,
+/// which the generated FMI C does not link.
 fn compile_external_target_demo() -> CompilationResult {
     let source = r#"
 model FmiExternalDecay
@@ -192,19 +191,26 @@ fn command_available(command: &str) -> bool {
     Command::new(command).arg("--version").output().is_ok()
 }
 
-/// The in-memory render entry point rejects an external function at the
-/// capability gate, before a renderer for it exists.
-///
-/// The gate's typed feature id is what proves the ordering: if the renderer
-/// had been resolved first the failure would carry the component's own
-/// rejection instead.
+/// The FMI targets link only the cataloged foreign bodies
+/// (`rumoca_core::native_body`); any other external function is refused, as
+/// every Solve runtime refuses it.
 #[test]
-fn fmi_targets_reject_an_external_function_before_constructing_a_renderer() {
-    assert_gate_refuses_first(
-        &compile_external_target_demo(),
-        "FmiExternalDecay",
-        "unsupported-feature:external_functions",
-    );
+fn fmi_targets_refuse_an_uncataloged_external_function() {
+    let result = compile_external_target_demo();
+    for target in ["fmi2", "fmi3"] {
+        let error = render_target_files(&result, "FmiExternalDecay", target, None)
+            .expect_err("an FMI target must refuse a foreign body it cannot link");
+        let Some(CompilerError::SourceDiagnosticsError { diagnostics, .. }) =
+            error.downcast_ref::<CompilerError>()
+        else {
+            panic!("{target}: the refusal lost its diagnostic: {error:#}");
+        };
+        assert!(
+            diagnostics[0].message.contains("cannot execute"),
+            "{target}: {}",
+            diagnostics[0].message
+        );
+    }
 }
 
 /// MLS §3.7.2.1: a delay renders with its history in the scalar event
@@ -240,22 +246,6 @@ fn fmi_targets_render_state_events_in_the_scalar_event_profile() {
             panic!("{target} renders model.c");
         };
         assert!(model.content.contains("rmc_event_indicators"), "{target}");
-    }
-}
-
-/// Both FMI targets must refuse `model` with exactly `feature`, and must do
-/// it at the manifest capability gate rather than at the checked
-/// component's narrowing, whose refusals all name a semantic event class.
-fn assert_gate_refuses_first(result: &CompilationResult, model: &str, feature: &str) {
-    for target in ["fmi2", "fmi3"] {
-        let error = render_target_files(result, model, target, None)
-            .expect_err("an FMI target must reject a model outside its capabilities");
-        let message = format!("{error:#}");
-        assert!(message.contains(feature), "{target}: {message}");
-        assert!(
-            !message.contains("semantic events"),
-            "{target} must fail the capability gate before the component is narrowed: {message}"
-        );
     }
 }
 

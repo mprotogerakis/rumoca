@@ -315,9 +315,18 @@ fn c99_fma_packages_as_typed_arithmetic_in_fmi3() {
         work.path().join("foreign"),
     )
     .expect_err("a real foreign call remains unavailable");
+    // (the manifest admits the cataloged foreign bodies; Solve lowering
+    // refuses any other)
+    let message = match error.downcast_ref::<rumoca::CompilerError>() {
+        Some(rumoca::CompilerError::SourceDiagnosticsError { diagnostics, .. }) => diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => format!("{error:#}"),
+    };
     assert!(
-        error
-            .to_string()
-            .contains("unsupported-feature:external_functions")
+        message.contains("which the Solve runtime cannot execute"),
+        "{message}"
     );
 }
