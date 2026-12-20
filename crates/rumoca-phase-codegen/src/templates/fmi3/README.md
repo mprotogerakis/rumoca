@@ -83,8 +83,10 @@ instance (an FMU state copies it), and a jump the source makes at an event
 arrives the delay time later as a time event (the delay time of the latest
 evaluation: exact for a delay time that follows parameters); while
 initializing a delayed value is its source. Stages a Co-Simulation substep evaluates at a time event's
-instant read its left limit. It rejects terminal events, external
-calls/tables, and random operations. A derivative inside a matrix
+instant read its left limit. It rejects terminal events and external
+tables. Of external functions it links the cataloged foreign bodies, MSL
+`ModelicaRandom.c`'s xorshift generators as `rumoca_core::native_body`
+defines them, in C of its own; Solve refuses any other. A derivative inside a matrix
 product (`J * der(w) = f`) lowers to a Solve IR `LinSolve` that the state
 derivative kernel evaluates by the linked kernel's Gauss-Jordan elimination
 with partial pivoting; a singular matrix fails the evaluation. A `LinSolve` in
