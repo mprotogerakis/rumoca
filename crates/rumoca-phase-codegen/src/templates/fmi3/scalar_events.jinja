@@ -361,6 +361,12 @@ static int rmc_delay_commit(ModelInstance* m, int kind) {
 {%- endif %}
     m->time = time;
     if (rows != 0) return -1;
+    /* The step bound from the committed delay times: a step that starts here
+       (the first after the initial event, the first after an event that
+       shrinks a delay time) honours it before any refresh has run. */
+    double step = INFINITY;
+    for (size_t k = 0; k != RMC_DELAYS; ++k) if (delay_time[k] > 0.0) step = fmin(step, delay_time[k]);
+    m->rmc_delay_step = step;
     for (size_t k = 0; k != RMC_DELAYS; ++k) {
         double* t = RMC_DELAY_T(m, k); double* v = RMC_DELAY_V(m, k);
         size_t n = m->rmc_delay_n[k];

@@ -71,6 +71,7 @@ fn adaptive_co_simulation_uses_the_issued_three_two_tableau() {
                 lifecycle::attribute(xml.split_once("name=\"x\"").unwrap().1, "valueReference"),
             )
             .replace("@STATUS@", "fmi3OK")
+            .replace("@STEP@", "0.12")
             .replace("@EXPECTED@", &format!("{expected:.17e}")),
     )
     .unwrap();
@@ -366,10 +367,59 @@ fn fixed_co_simulation_bounds_substeps_and_stops_at_events() {
                 .replace("@TOKEN@", token)
                 .replace("@REFERENCE@", reference)
                 .replace("@STATUS@", status)
+                .replace("@STEP@", "0.12")
                 .replace("@EXPECTED@", &format!("{expected:.17e}")),
         )
         .unwrap();
         run_fmi_driver(&root, &driver, model);
+    }
+}
+
+/// `der(x) = 1 + delay(x, 1)` in one communication step of 2 s, x(2) = 2.5:
+/// no substep of the adaptive or the fixed-step (Heun, at most 2 s)
+/// integrator spans more than the delay time, so each reads its delayed
+/// values from accepted history. That holds from the instance's first
+/// substep on, which starts before any read has refreshed the delay (the
+/// driver reads nothing before it). It spanned the whole step and read its
+/// delayed values extrapolated toward its trial stages: x(2) = 2.50012
+/// adaptive, 3 Heun.
+#[test]
+fn co_simulation_substeps_stay_within_the_delay_time_from_the_first() {
+    let work = tempdir().expect("delay bound work directory");
+    let model = "DelayFeedback";
+    let compiled = rumoca::Compiler::new()
+        .model(model)
+        .compile_str(FIXED_MODELS, "FixedStepProbes.mo")
+        .unwrap();
+    for (label, target) in [
+        ("adaptive", PathBuf::from("fmi3")),
+        ("fixed", fixed_target(work.path(), 2.0)),
+    ] {
+        let output = work.path().join(label);
+        rumoca::compile_packaged_target(&compiled, model, target.to_str().unwrap(), output.clone())
+            .expect("package delay bound FMI3");
+        let root = output.join(model);
+        let xml = fs::read_to_string(root.join("modelDescription.xml")).unwrap();
+        let named_x = xml.split_once("name=\"x\"").expect("declared state").1;
+        let driver = root.join("driver.c");
+        fs::write(
+            &driver,
+            FIXED_DRIVER
+                .replace(
+                    "@IDENTIFIER@",
+                    lifecycle::attribute(&xml, "modelIdentifier"),
+                )
+                .replace("@TOKEN@", lifecycle::attribute(&xml, "instantiationToken"))
+                .replace(
+                    "@REFERENCE@",
+                    lifecycle::attribute(named_x, "valueReference"),
+                )
+                .replace("@STATUS@", "fmi3OK")
+                .replace("@STEP@", "2.0")
+                .replace("@EXPECTED@", "2.5"),
+        )
+        .unwrap();
+        run_fmi_driver(&root, &driver, label);
     }
 }
 
@@ -598,6 +648,13 @@ model NonfinitePredictor
 equation
   der(x) = 100 * sqrt(1 - x);
 end NonfinitePredictor;
+
+model DelayFeedback
+  Real x(start = 0, fixed = true);
+  Real d = delay(x, 1);
+equation
+  der(x) = 1 + d;
+end DelayFeedback;
 "#;
 
 const FIXED_DRIVER: &str = r#"
@@ -616,10 +673,10 @@ int main(void) {
     CHECK(fmi3ExitInitializationMode(m) == fmi3OK);
     fmi3Boolean event_needed, terminate, early_return;
     double last_time;
-    const fmi3Status status = fmi3DoStep(m, 0, 0.12, true, &event_needed, &terminate,
+    const fmi3Status status = fmi3DoStep(m, 0, @STEP@, true, &event_needed, &terminate,
         &early_return, &last_time);
     CHECK(status == @STATUS@);
-    CHECK(last_time == (status == fmi3OK ? 0.12 : 0.0));
+    CHECK(last_time == (status == fmi3OK ? @STEP@ : 0.0));
     CHECK(!event_needed && !terminate && !early_return);
     const fmi3ValueReference vr = @REFERENCE@;
     double x;

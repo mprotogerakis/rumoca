@@ -1412,11 +1412,6 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
             RMC_LOG(m, retrying_nonfinite ? "Co-Simulation step exceeded its substep budget retrying a non-finite trial stage" : "Co-Simulation step exceeded its substep budget");
             return {{ prefix }}Discard;
         }
-{%- if fmi.delays > 0 %}
-        /* MLS §3.7.2.1: a substep no longer than the least delay time reads
-           only accepted history. */
-        if (m->rmc_delay_step > 0.0 && h > m->rmc_delay_step) h = m->rmc_delay_step;
-{%- endif %}
         if (!start_derivative) {
             m->time = t;
             if (evaluate_derivatives(m) != {{ prefix }}OK) { RMC_LOG(m, "Co-Simulation derivative evaluation failed at an accepted substep start"); return {{ prefix }}Error; }
@@ -1439,6 +1434,11 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
                 if (d0 > 1.0e-5 && d1 > 1.0e-5 && isfinite(d1)) h = fmin(h, 0.25 * d0 / d1);
             }
         }
+{%- if fmi.delays > 0 %}
+        /* MLS §3.7.2.1: a substep no longer than the least delay time reads
+           only accepted history (the bound as the start's evaluation left it). */
+        if (m->rmc_delay_step > 0.0 && h > m->rmc_delay_step) h = m->rmc_delay_step;
+{%- endif %}
         const bool last = h >= end - t;
         if (last) h = end - t;
         if (!(h > 0.0) || t + h == t) {
