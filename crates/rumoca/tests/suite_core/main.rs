@@ -46,6 +46,7 @@ mod nested_class_redeclare;
 mod nested_function_receiver;
 mod nested_package_redeclare_levels;
 mod non_array_modifier_on_component_array;
+mod outer_of_a_partial_class;
 mod parameter_vector_subscripts;
 mod periodic_clock_session;
 mod record_constructor_scoped_defaults;
