@@ -72,7 +72,7 @@ static void rmc_slide_record(struct RmcSlidingModes* s, const bool* changed, siz
 {%- if fmi.scalar_events.entry.scalar_count > 0 %} double rmc_entry_values[{{ fmi.scalar_events.entry.scalar_count }}];{% endif -%}
 {%- if fmi.scalar_events.time_events.clocks|length > 0 %} double rmc_clock_committed[{{ fmi.scalar_events.time_events.clocks|length }}];{% endif -%}
 {%- if fmi.scalar_events.entry.full_parameters %} double rmc_entry_p[P_LEN];{% endif %}
-{%- if fmi.delays > 0 %} double rmc_delay_t[{{ fmi.delays * 1024 }}]; double rmc_delay_v[{{ fmi.delays * 1024 }}]; size_t rmc_delay_n[{{ fmi.delays }}]; double rmc_delay_crossed[{{ fmi.delays }}]; double rmc_delay_time[{{ fmi.delays }}]; double rmc_delay_floor; double rmc_delay_step; bool rmc_delay_started;{% endif %} bool rmc_entry_captured; bool rmc_initial_event; double rmc_scan; double rmc_event_end; size_t rmc_override_root[{{ [fmi.scalar_events.roots|length, 1]|max }}]; double rmc_override_value[{{ [fmi.scalar_events.roots|length, 1]|max }}]; size_t rmc_override_count; size_t rmc_pass; double rmc_input_seen[{{ [fmi.scalar_events.discrete_input_runs.scalar_count, 1]|max }}]; bool rmc_right_valid; double rmc_anchor; double rmc_right; {{ sliding_modes_struct([fmi.event_indicator_roots|length, 1]|max) }} rmc_slide; bool rmc_slide_logged;{% endif -%}
+{%- if fmi.delays > 0 %} double rmc_delay_t[{{ fmi.delays * 1024 }}]; double rmc_delay_v[{{ fmi.delays * 1024 }}]; size_t rmc_delay_n[{{ fmi.delays }}]; double rmc_delay_crossed[{{ fmi.delays }}]; double rmc_delay_time[{{ fmi.delays }}]; double rmc_delay_floor; double rmc_delay_step; bool rmc_delay_started;{% endif %} double rmc_settle_mark[Y_LEN + P_LEN]; bool rmc_entry_captured; bool rmc_initial_event; double rmc_scan; double rmc_event_end; size_t rmc_override_root[{{ [fmi.scalar_events.roots|length, 1]|max }}]; double rmc_override_value[{{ [fmi.scalar_events.roots|length, 1]|max }}]; size_t rmc_override_count; size_t rmc_pass; double rmc_input_seen[{{ [fmi.scalar_events.discrete_input_runs.scalar_count, 1]|max }}]; bool rmc_right_valid; double rmc_anchor; double rmc_right; {{ sliding_modes_struct([fmi.event_indicator_roots|length, 1]|max) }} rmc_slide; bool rmc_slide_logged;{% endif -%}
 {%- endmacro %}
 
 {%- macro event_scratch(name, offset) %}
@@ -1075,6 +1075,10 @@ static {{ prefix }}Status rmc_discrete_settle(ModelInstance* m, bool* changed_an
     bool captured = false;
 {%- endif %}
     for (size_t pass = 0; pass < {{ schedule.fixed_point_cap }}; ++pass) {
+        if (pass + 1 == {{ schedule.fixed_point_cap }}) {
+            memcpy(m->rmc_settle_mark, m->y, sizeof(m->y));
+            memcpy(m->rmc_settle_mark + Y_LEN, m->p, sizeof(m->p));
+        }
         bool pass_changed = false;
 {%- for step in schedule.settle_pass %}
 {%- if step == "DiscreteOwners" %}
@@ -1094,8 +1098,20 @@ static {{ prefix }}Status rmc_discrete_settle(ModelInstance* m, bool* changed_an
 {%- endfor %}
         *changed_any = true;
     }
-    RMC_LOG(m, "the discrete event iteration stalled; the coupled event Newton solve is not rendered in C");
-    return {{ prefix }}Error;
+    /* event_newton.rs solve_coupled_event_newton, which recovers a stalled
+       iteration, first tests the event residual where the iteration stopped
+       and keeps that point when it is within the tolerance. The last pass's
+       moves are that residual: a pass that moved no value beyond the change
+       tolerance cycles in rounding around a fixed point already reached.
+       The Newton steps for a larger residual are not rendered. */
+    for (size_t i = 0; i < (size_t)Y_LEN + (size_t)P_LEN; ++i) {
+        double now = i < (size_t)Y_LEN ? m->y[i] : m->p[i - (size_t)Y_LEN];
+        if (rmc_value_changed(m->rmc_settle_mark[i], now, rmc_change_tolerance(m))) {
+            RMC_LOG(m, "the discrete event iteration stalled beyond the tolerance; the coupled event Newton steps are not rendered in C");
+            return {{ prefix }}Error;
+        }
+    }
+    return {{ prefix }}OK;
 }
 
 /* relation_memory.rs on_relation_surface: an iteration that returns to the
