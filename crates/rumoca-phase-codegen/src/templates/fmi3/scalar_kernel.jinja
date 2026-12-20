@@ -1356,6 +1356,27 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
            only accepted history. */
         if (m->rmc_delay_step > 0.0 && h > m->rmc_delay_step) h = m->rmc_delay_step;
 {%- endif %}
+        if (!start_derivative) {
+            m->time = t;
+            if (evaluate_derivatives(m) != {{ prefix }}OK) { RMC_LOG(m, "Co-Simulation derivative evaluation failed at an accepted substep start"); return {{ prefix }}Error; }
+            for (size_t i = 0; i < n; ++i) k[0][i] = m->derivative[i];
+            start_derivative = true;
+            /* The first substep of the instance (no substep carried yet) moves
+               the state by about a hundredth of itself, as an adaptive
+               solver's starting step does (Hairer, Norsett and Wanner, Solving
+               Ordinary Differential Equations I, II.4), not by the whole
+               communication step: its trial stages stay where the start's
+               functions are defined (a medium's range, say). */
+            if (!(m->rmc_cs_substep > 0.0)) {
+                double d0 = 0.0, d1 = 0.0;
+                for (size_t i = 0; i < n; ++i) {
+                    double scale = tol + tol * fabs(m->y[i]);
+                    d0 = fmax(d0, fabs(m->y[i]) / scale);
+                    d1 = fmax(d1, fabs(k[0][i]) / scale);
+                }
+                if (d0 > 1.0e-5 && d1 > 1.0e-5 && isfinite(d1)) h = fmin(h, 0.01 * d0 / d1);
+            }
+        }
         const bool last = h >= end - t;
         if (last) h = end - t;
         if (!(h > 0.0) || t + h == t) {
@@ -1363,12 +1384,6 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
             return {{ prefix }}Discard;
         }
         for (size_t i = 0; i < n; ++i) y0[i] = m->y[i];
-        if (!start_derivative) {
-            m->time = t;
-            if (evaluate_derivatives(m) != {{ prefix }}OK) { RMC_LOG(m, "Co-Simulation derivative evaluation failed at an accepted substep start"); return {{ prefix }}Error; }
-            for (size_t i = 0; i < n; ++i) k[0][i] = m->derivative[i];
-            start_derivative = true;
-        }
         bool stage_rejected = false;
         for (size_t s = 0; s < 6; ++s) {
             for (size_t i = 0; i < n; ++i) {
