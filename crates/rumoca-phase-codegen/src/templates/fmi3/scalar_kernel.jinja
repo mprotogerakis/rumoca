@@ -1318,9 +1318,10 @@ static {{ prefix }}Status integrate_heun(ModelInstance* m, double start, double 
         m->time = next;
 {%- endif %}
         m->rmc_nonfinite = false;
+        m->rmc_stage_unconverged = false;
         if (evaluate_derivatives(m) != {{ prefix }}OK) {
             RMC_LOG(m, "Co-Simulation predictor evaluation failed");
-            return m->rmc_nonfinite && !m->assertion_failed ? {{ prefix }}Discard : {{ prefix }}Error;
+            return (m->rmc_nonfinite || m->rmc_stage_unconverged) && !m->assertion_failed ? {{ prefix }}Discard : {{ prefix }}Error;
         }
         for (size_t i = 0; i < n; ++i) {
             m->y[i] = y0[i] + h * ({{ plan.update_weights[0] }} * k0[i] + {{ plan.update_weights[1] }} * m->derivative[i]);
@@ -1376,8 +1377,10 @@ static {{ prefix }}Status integrate_heun(ModelInstance* m, double start, double 
    - The next substep is h * min(max({{ plan.safety }} * err^({{ plan.exponent }}), {{ plan.min_factor }}), {{ plan.max_factor }})
      (Hairer, Norsett and Wanner, Solving ODEs I, section II.4).
    - A trial stage whose evaluation leaves a non-finite value (for example a
-     sqrt whose argument the trial overshoots below zero) rejects its substep
-     like an error estimate above 1, so the step retries at a smaller h.
+     sqrt whose argument the trial overshoots below zero), or whose algebraic
+     projection does not converge (a trial state past where the algebraic
+     loop has a solution), rejects its substep like an error estimate above
+     1, so the step retries at a smaller h.
    - A communication step whose substep underflows or which attempts more
      than {{ plan.max_substeps }} substeps returns Discard; any other failed
      evaluation, such as an assertion, returns Error. Each logs its reason, and
@@ -1401,15 +1404,25 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
     double h = m->rmc_cs_substep > 0.0 ? fmin(m->rmc_cs_substep, step) : step;
     bool start_derivative = false;
     bool derivative_at_endpoint = false;
-    /* Whether the latest attempt was rejected for a non-finite trial stage, so
-       a step that runs out of retries says why. */
-    bool retrying_nonfinite = false;
+    /* Why the latest attempt was rejected at a trial stage, if it was, so a
+       step that runs out of retries says why. */
+    enum { RMC_RETRY_NONE, RMC_RETRY_NONFINITE, RMC_RETRY_UNCONVERGED } retrying = RMC_RETRY_NONE;
+    static const char* const exceeded[] = {
+        "Co-Simulation step exceeded its substep budget",
+        "Co-Simulation step exceeded its substep budget retrying a non-finite trial stage",
+        "Co-Simulation step exceeded its substep budget retrying an unconverged trial stage",
+    };
+    static const char* const underflowed[] = {
+        "Co-Simulation substep underflowed",
+        "Co-Simulation substep underflowed retrying a non-finite trial stage",
+        "Co-Simulation substep underflowed retrying an unconverged trial stage",
+    };
 {%- if fmi.delays > 0 %}
     rmc_delay_begin(m, start);
 {%- endif %}
     for (unsigned long attempt = 0; t < end; ++attempt) {
         if (attempt >= {{ plan.max_substeps }}UL) {
-            RMC_LOG(m, retrying_nonfinite ? "Co-Simulation step exceeded its substep budget retrying a non-finite trial stage" : "Co-Simulation step exceeded its substep budget");
+            RMC_LOG(m, exceeded[retrying]);
             return {{ prefix }}Discard;
         }
         if (!start_derivative) {
@@ -1442,11 +1455,11 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
         const bool last = h >= end - t;
         if (last) h = end - t;
         if (!(h > 0.0) || t + h == t) {
-            RMC_LOG(m, retrying_nonfinite ? "Co-Simulation substep underflowed retrying a non-finite trial stage" : "Co-Simulation substep underflowed");
+            RMC_LOG(m, underflowed[retrying]);
             return {{ prefix }}Discard;
         }
         for (size_t i = 0; i < n; ++i) y0[i] = m->y[i];
-        bool stage_rejected = false;
+        retrying = RMC_RETRY_NONE;
         for (size_t s = 0; s < {{ stages }}; ++s) {
             for (size_t i = 0; i < n; ++i) {
                 double sum = 0.0;
@@ -1462,6 +1475,7 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
             m->time = s >= {{ pair.first_end_stage }} && last ? end : t + c[s] * h;
 {%- endif %}
             m->rmc_nonfinite = false;
+            m->rmc_stage_unconverged = false;
 {%- if fmi.retain_trial_static_refresh %}
             /* The initial stage already populated Solve IR's held-parameter
                prefix. Only the states and time can change during these trials. */
@@ -1469,14 +1483,13 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
 {%- else %}
             if (evaluate_derivatives(m) != {{ prefix }}OK) {
 {%- endif %}
-                if (!m->rmc_nonfinite || m->assertion_failed) { RMC_LOG(m, "Co-Simulation stage evaluation failed"); return {{ prefix }}Error; }
-                stage_rejected = true;
+                if ((!m->rmc_nonfinite && !m->rmc_stage_unconverged) || m->assertion_failed) { RMC_LOG(m, "Co-Simulation stage evaluation failed"); return {{ prefix }}Error; }
+                retrying = m->rmc_nonfinite ? RMC_RETRY_NONFINITE : RMC_RETRY_UNCONVERGED;
                 break;
             }
             for (size_t i = 0; i < n; ++i) k[s + 1][i] = m->derivative[i];
         }
-        retrying_nonfinite = stage_rejected;
-        if (stage_rejected) {
+        if (retrying != RMC_RETRY_NONE) {
             for (size_t i = 0; i < n; ++i) m->y[i] = y0[i];
             m->time = t;
             h *= {{ plan.min_factor }};

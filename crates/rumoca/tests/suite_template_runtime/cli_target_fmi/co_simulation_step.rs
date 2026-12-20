@@ -343,6 +343,7 @@ fn fixed_co_simulation_bounds_substeps_and_stops_at_events() {
             heun_growth(-0.05).powi(2) * heun_growth(-0.02),
         ),
         ("NonfinitePredictor", "fmi3Discard", 0.0),
+        ("UnconvergedTrial", "fmi3Discard", 0.0),
     ] {
         let compiled = rumoca::Compiler::new()
             .model(model)
@@ -526,6 +527,73 @@ end TrialReplay;
     run_fmi_driver(&root, &driver, model);
 }
 
+/// `z*z = 1 - x` has no real z once x passes 1, and x(t) = 1 - (1 - 50 t)^2
+/// reaches 1 only at t = 0.02. A trial stage of the communication step to
+/// 0.015 overshoots x past 1, so its algebraic projection cannot converge;
+/// the substep retries at a smaller step and the step ends at x = 0.9375.
+/// Such a step returned Error, as only a non-finite trial value was retried.
+/// The fixed-step rule returns Discard for it, as for a non-finite predictor.
+#[test]
+fn co_simulation_retries_a_trial_stage_whose_projection_does_not_converge() {
+    let work = tempdir().unwrap();
+    let model = "UnconvergedTrial";
+    let compiled = rumoca::Compiler::new()
+        .model(model)
+        .compile_str(FIXED_MODELS, "FixedStepProbes.mo")
+        .unwrap();
+    rumoca::compile_packaged_target(&compiled, model, "fmi3", work.path().to_path_buf())
+        .expect("package the unconverged trial probe");
+    let root = work.path().join(model);
+    let xml = fs::read_to_string(root.join("modelDescription.xml")).unwrap();
+    let x = xml.split_once("name=\"x\"").unwrap().1;
+    let driver = root.join("driver.c");
+    fs::write(
+        &driver,
+        UNCONVERGED_TRIAL_DRIVER
+            .replace(
+                "@IDENTIFIER@",
+                lifecycle::attribute(&xml, "modelIdentifier"),
+            )
+            .replace("@TOKEN@", lifecycle::attribute(&xml, "instantiationToken"))
+            .replace("@X@", lifecycle::attribute(x, "valueReference")),
+    )
+    .unwrap();
+    run_fmi_driver(&root, &driver, model);
+}
+
+const UNCONVERGED_TRIAL_DRIVER: &str = r#"
+#define FMI3_FUNCTION_PREFIX @IDENTIFIER@_
+#include "fmi3Functions.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "check failed at %d\n", __LINE__); return __LINE__; } } while (0)
+
+static int unconverged;
+static void log_message(fmi3InstanceEnvironment environment, fmi3Status status, fmi3String category, fmi3String message) {
+    (void)environment; (void)status; (void)category;
+    fprintf(stderr, "log: %s\n", message);
+    if (strstr(message, "did not establish coordinate convergence")) unconverged += 1;
+}
+
+int main(void) {
+    fmi3Instance m = fmi3InstantiateCoSimulation("unconverged-trial", "@TOKEN@", NULL, false, false,
+        false, false, NULL, 0, NULL, log_message, NULL);
+    CHECK(m != NULL);
+    CHECK(fmi3EnterInitializationMode(m, true, 1e-9, 0, false, 0) == fmi3OK);
+    CHECK(fmi3ExitInitializationMode(m) == fmi3OK);
+    fmi3Boolean event, terminate, early;
+    double last, x;
+    const fmi3ValueReference ref = @X@;
+    CHECK(fmi3DoStep(m, 0, .015, true, &event, &terminate, &early, &last) == fmi3OK);
+    CHECK(unconverged > 0 && !event && !terminate && !early && last == .015);
+    CHECK(fmi3GetFloat64(m, &ref, 1, &x, 1) == fmi3OK && fabs(x - .9375) < 2e-8);
+    fmi3FreeInstance(m);
+    return 0;
+}
+"#;
+
 const TRIAL_REPLAY_DRIVER: &str = r#"
 #define FMI3_FUNCTION_PREFIX @IDENTIFIER@_
 #include "fmi3Functions.h"
@@ -648,6 +716,14 @@ model NonfinitePredictor
 equation
   der(x) = 100 * sqrt(1 - x);
 end NonfinitePredictor;
+
+model UnconvergedTrial
+  output Real x(start = 0, fixed = true);
+  Real z(start = 1);
+equation
+  z * z = 1 - x;
+  der(x) = 100 * z;
+end UnconvergedTrial;
 
 model DelayFeedback
   Real x(start = 0, fixed = true);

@@ -44,7 +44,7 @@ enum ModelState { MODEL_INSTANTIATED, MODEL_INITIALIZATION, MODEL_EVENT, MODEL_C
 {{ workspace_defines(fmi_workspace) }}
 {{- lane_status_type(me_refresh) }}
 typedef struct {
-    bool assertions_initialized; bool assertion_failed; bool parameters_dirty; bool rmc_nonfinite;
+    bool assertions_initialized; bool assertion_failed; bool parameters_dirty; bool rmc_nonfinite; bool rmc_stage_unconverged;
     {% if fmi.track_algebraic_refresh_completion %}bool rmc_algebraic_direct;{% endif %}
     double time; double tolerance; double rmc_cs_substep;
     double y[Y_LEN];
