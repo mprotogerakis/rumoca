@@ -360,6 +360,20 @@ equation
   end when;
 end SlowSettle;
 
+function RangedRoot "a square root that asserts its range, as a medium's function does"
+  input Real x;
+  output Real y;
+algorithm
+  assert(x > 0, "RangedRoot: x outside its range");
+  y := sqrt(x);
+end RangedRoot;
+
+model StartingStep
+  Real x(start = 1, fixed = true);
+equation
+  der(x) = -8 * (RangedRoot(x) ^ 2 - 0.2);
+end StartingStep;
+
 model HomotopyRoot
   Real x(start = -2);
   Real s(start = 0, fixed = true);
@@ -914,6 +928,25 @@ fn packaged_fmi_event_iterations_stopped_within_the_tolerance_match_the_simulati
         variables: &["d", "y"],
         stop: 1.0,
         interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
+}
+
+/// `x` settling from 1 to 0.2 through a function that asserts `x > 0`. A
+/// first substep over the whole scan interval (a second, of a stop time of 8)
+/// would take its first trial stage to `x = -0.28`; the Co-Simulation
+/// integrator starts with a step that moves the state by about a hundredth of
+/// itself, as an adaptive solver does, so its stages stay inside the
+/// function's range. (Sampled where `x` has settled: FMPy's own Model
+/// Exchange tolerance is looser than the comparison's.)
+#[test]
+fn packaged_fmi_co_simulation_starts_with_a_step_inside_a_function_range() {
+    assert_cases_agree(&[Case {
+        model: "StartingStep",
+        variables: &["x"],
+        stop: 8.0,
+        interval: 2.0,
         input: &[],
         reference: Reference::Simulation,
     }]);
