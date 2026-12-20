@@ -348,6 +348,18 @@ algorithm
   end when;
 end ImpureStream;
 
+model SlowSettle
+  discrete Real d(start = 0);
+  Real y(start = 1);
+  Real x(start = 0, fixed = true);
+equation
+  y + 1e-3 * y ^ 3 = 0.4 * d + 1 + x;
+  der(x) = 1;
+  when {initial(), time >= 0.5} then
+    d = y;
+  end when;
+end SlowSettle;
+
 model HomotopyRoot
   Real x(start = -2);
   Real s(start = 0, fixed = true);
@@ -882,6 +894,23 @@ fn packaged_fmi_draws_the_cataloged_random_generators_like_the_simulation() {
             reference: Reference::Simulation,
         },
     ]);
+}
+
+/// `d = y` with `y` about `0.4 d` closes a loop through the discrete. Its
+/// iteration contracts by 0.4 a pass and still moves each last bit when the
+/// fixed-point cap ends it, as the simulation's own does; the coupled Newton
+/// solve both recover with takes the point, its residual within the
+/// tolerance, at the initial event and at the time event alike.
+#[test]
+fn packaged_fmi_event_iterations_stopped_within_the_tolerance_match_the_simulation() {
+    assert_cases_agree(&[Case {
+        model: "SlowSettle",
+        variables: &["d", "y"],
+        stop: 1.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
 }
 
 /// An assertion whose predicate reads time or a state is admitted through the
