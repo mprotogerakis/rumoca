@@ -146,6 +146,11 @@ static bool rmc_state_valid(const ModelInstance* m) {
     if (m->rmc_override_count > {{ fmi.scalar_events.roots|length }}u) return false;
     for (size_t k = 0; k < m->rmc_override_count; ++k)
         if (m->rmc_override_root[k] >= {{ [1, fmi.scalar_events.roots|length]|max }}u) return false;
+{%- if fmi.delays > 0 %}
+    /* A history count indexes its channel's RMC_DELAY_CAP points. */
+    for (size_t k = 0; k != RMC_DELAYS; ++k)
+        if (m->rmc_delay_n[k] > RMC_DELAY_CAP) return false;
+{%- endif %}
 {%- endif %}
     return true;
 }
