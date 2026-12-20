@@ -1206,7 +1206,8 @@ static bool rmc_observes_right_limit(double t, bool clock_active) {
    reuse the full settle from the accepted assertion check (ME-NUM-008). */
 static {{ prefix }}Status rmc_events_update_at(ModelInstance* m, bool* states_changed, bool entry_settled) {
     bool initial = m->rmc_initial_event;
-    double states[STATE_LEN];
+    /* (zeroed: read only when states_changed, as it is written; GCC 16 warns) */
+    double states[STATE_LEN] = {0};
     if (states_changed) memcpy(states, m->y, sizeof(states));
     if (!m->rmc_entry_captured) {
         if (!initial && rmc_entry_at_left_limit(m)) {
