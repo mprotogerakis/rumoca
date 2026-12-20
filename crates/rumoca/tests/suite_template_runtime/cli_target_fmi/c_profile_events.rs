@@ -231,6 +231,17 @@ equation
   end when;
 end DelayArrivesAtDynamicEvent;
 
+model DelayDense
+  Real x(start = 0, fixed = true);
+  Real d = delay(x, 1);
+  discrete Real s(start = 0, fixed = true);
+equation
+  der(x) = 1;
+  when sample(0, 0.0005) then
+    s = x;
+  end when;
+end DelayDense;
+
 model DelayedSwitch
   Boolean on;
   Real x(start = 40, fixed = true);
@@ -582,14 +593,15 @@ fn assert_cases_agree(cases: &[Case]) {
             Reference::ClosedForm { .. } => Vec::new(),
         };
         for (target, standard) in [("fmi2", &standards.0), ("fmi3", &standards.1)] {
-            let fmu = build_named_fmu(&work.path().join(case.model), &compiled, target, case.model);
-            // FMPy adds binaries to its input archive. Give it an importer-owned copy so
-            // another cadence can rebuild the intact compiler output at the same path.
             let importer = tempdir().expect("create FMI importer work directory");
-            let archive = importer.path().join(fmu.archive.file_name().unwrap());
-            fs::copy(&fmu.archive, &archive).expect("copy source FMU for the importer");
-            let fmu = BuiltFmu { archive, ..fmu };
-            validate_source_package(&fmu, standard);
+            let fmu = imported_fmu(
+                work.path(),
+                importer.path(),
+                &compiled,
+                case,
+                target,
+                standard,
+            );
             let [exchange, co_simulation] = fmu_rows(&driver, &fmu.archive, case);
             let label = |interface| format!("{target} {interface}");
             match case.reference {
@@ -611,6 +623,25 @@ fn assert_cases_agree(cases: &[Case]) {
             }
         }
     }
+}
+
+/// The packaged FMU of `case`, validated against `standard`, as an
+/// importer-owned copy in `importer`: FMPy adds binaries to its input archive,
+/// so another cadence can rebuild the intact compiler output at the same path.
+fn imported_fmu(
+    work: &Path,
+    importer: &Path,
+    compiled: &rumoca::CompilationResult,
+    case: &Case,
+    target: &'static str,
+    standard: &FmiStandard,
+) -> BuiltFmu {
+    let fmu = build_named_fmu(&work.join(case.model), compiled, target, case.model);
+    let archive = importer.join(fmu.archive.file_name().unwrap());
+    fs::copy(&fmu.archive, &archive).expect("copy source FMU for the importer");
+    let fmu = BuiltFmu { archive, ..fmu };
+    validate_source_package(&fmu, standard);
+    fmu
 }
 
 #[test]
@@ -879,6 +910,58 @@ fn packaged_fmi_a_delayed_jump_arriving_at_a_time_event_is_read_on_its_right_sid
         case("DelayArrivesAtTimeEvent", &["d", "m"]),
         case("DelayArrivesAtDynamicEvent", &["d", "m"]),
     ]);
+}
+
+/// A delay keeps at most 1024 history points within its delayMax, and every
+/// event records two (its left and right limit). A clock ticking every 0.5 ms
+/// under `delay(x, 1)` needs about 4000: the run fails with an error instead
+/// of dropping points a later read still needs (it dropped the oldest and read
+/// d(4) = 3.7445 for 3).
+#[test]
+fn packaged_fmi_a_delay_history_past_its_capacity_fails_instead_of_dropping_points() {
+    if !conformance_prerequisites_are_available() {
+        return;
+    }
+    assert_pinned_fmpy();
+    let standards = standard_roots();
+    let work = tempdir().expect("delay history FMI work directory");
+    let driver = work.path().join("events.py");
+    fs::write(&driver, DRIVER).expect("write the FMPy event driver");
+    let case = Case {
+        model: "DelayDense",
+        variables: &["x", "d"],
+        stop: 2.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    };
+    let compiled = rumoca::Compiler::new()
+        .model(case.model)
+        .compile_str(SOURCE, "Events.mo")
+        .unwrap_or_else(|error| panic!("compile {}: {error:?}", case.model));
+    for (target, standard) in [("fmi2", &standards.0), ("fmi3", &standards.1)] {
+        let importer = tempdir().expect("create FMI importer work directory");
+        let fmu = imported_fmu(
+            work.path(),
+            importer.path(),
+            &compiled,
+            &case,
+            target,
+            standard,
+        );
+        let output = fmu_driver(&driver, &fmu.archive, &case)
+            .output()
+            .expect("run the FMPy delay driver");
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            !output.status.success() && log.contains("more than 1024 history points"),
+            "{target}: a delay history past its capacity fails the run:\n{log}"
+        );
+    }
 }
 
 /// MLS §8.6 starts of discretes: `pre(on) = true`, a discrete a sampled `when`

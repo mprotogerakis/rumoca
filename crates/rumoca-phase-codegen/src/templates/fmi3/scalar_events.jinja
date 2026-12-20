@@ -205,9 +205,11 @@ static bool rmc_discrete_inputs_changed(const ModelInstance* m) {
    delayTime later, as a time event; from that event on the delayed value
    reads the jump's right side (`crossed`), before it the left one, so no
    integration step sees the jump inside it.
-   - History points closer than delayMax / 256 are not kept (an event's are);
-     a full history drops its oldest point. ponytail: fixed capacity in the
-     instance, a heap history if a window ever needs more than 1024 points.
+   - History points closer than delayMax / 256 are not kept (an event's are).
+     A history that would need more than its 1024 points within delayMax is
+     an error, not an oldest point dropped (events closer than about
+     delayMax / 512 fill it). ponytail: fixed capacity in the instance, a
+     heap history if a window ever needs more than 1024 points.
    - An integration that restarts from an earlier point first drops the
      points after it (rmc_delay_begin), and history before that point is kept
      for delayMax. */
@@ -329,14 +331,14 @@ static int rmc_delay_hold(ModelInstance* m) {
     }
     return -1;
 }
-static void rmc_delay_push(ModelInstance* m, size_t k, double time, double value) {
+/* A point appended to channel k's pruned history, whose every point a later
+   read may still need: a full one fails rather than drop one. -1 error */
+static int rmc_delay_push(ModelInstance* m, size_t k, double time, double value) {
     double* t = RMC_DELAY_T(m, k); double* v = RMC_DELAY_V(m, k);
     size_t* n = &m->rmc_delay_n[k];
-    if (*n == RMC_DELAY_CAP) {
-        memmove(t, t + 1, (RMC_DELAY_CAP - 1) * sizeof(double)); memmove(v, v + 1, (RMC_DELAY_CAP - 1) * sizeof(double));
-        --*n;
-    }
+    if (*n == RMC_DELAY_CAP) { RMC_LOG(m, "a delay needs more than 1024 history points within its delayMax"); return -1; }
     t[*n] = time; v[*n] = value; ++*n;
+    return 0;
 }
 /* What a commit records: an accepted step's point, which the spacing may
    skip; an event's left limit, always kept; its right limit, which at the
@@ -378,15 +380,14 @@ static int rmc_delay_commit(ModelInstance* m, int kind) {
         if (time == last) {
             bool changed = memcmp(&source[k], &v[n - 1], sizeof(double)) != 0;
             bool paired = n >= 2 && t[n - 2] == last;
-            if (changed || (kind == RMC_DELAY_RIGHT && !paired)) rmc_delay_push(m, k, time, source[k]);
+            if ((changed || (kind == RMC_DELAY_RIGHT && !paired)) && rmc_delay_push(m, k, time, source[k]) != 0) return -1;
             continue;
         }
         if (kind == RMC_DELAY_STEP && time - last < delay_max[k] / 256.0) continue;
-        rmc_delay_push(m, k, time, source[k]);
         /* delay.rs prune_history: the point before the oldest query brackets
-           it, the one before that is the stencil's left neighbour. */
+           it, the one before that is the stencil's left neighbour. (Before
+           the push, which then finds room unless every point is needed.) */
         double keep_after = fmin(m->rmc_delay_floor, time) - delay_max[k];
-        n = m->rmc_delay_n[k];
         size_t first_after = 0;
         while (first_after < n && t[first_after] < keep_after) ++first_after;
         if (first_after > 2) {
@@ -394,6 +395,7 @@ static int rmc_delay_commit(ModelInstance* m, int kind) {
             memmove(t, t + consumed, (n - consumed) * sizeof(double)); memmove(v, v + consumed, (n - consumed) * sizeof(double));
             m->rmc_delay_n[k] = n - consumed;
         }
+        if (rmc_delay_push(m, k, time, source[k]) != 0) return -1;
     }
     m->rmc_delay_started = true;
     return 0;
