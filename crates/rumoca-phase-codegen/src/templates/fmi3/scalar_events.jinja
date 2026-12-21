@@ -1528,6 +1528,37 @@ static bool rmc_observes_right_limit(const ModelInstance* m, double t, bool cloc
 }
 {%- endif %}
 
+{%- if fmi.delays > 0 and nclock > 0 %}
+/* SPEC_0022 EXPR-027 (MLS §3.7.2, §8.6): delay(u, d) is u(time.start) up to
+   time.start + d, and u(time.start) is the initialization solution, with
+   `when initial()` and the discrete changes it settles. A clock that ticks at
+   the start instant changes u in the first event iteration of the transient
+   analysis: a jump at time.start the delay transports, as any event's
+   (initial_event.rs commits the history before that iteration). So when one
+   ticks, the initial event first settles without its ticks, commits that as
+   the history's first point and restores the instance; without a tick the
+   event's own settled values are that point. -1 error */
+static int rmc_delay_start(ModelInstance* m) {
+    double occurrences[{{ [nclock, 1]|max }}];
+    bool ticks = rmc_prepare_clock_lanes(m, occurrences);
+    rmc_clear_clock_lanes(m);
+    if (!ticks) return 0;
+    double* image = rmc_instance_allocate(m, Y_LEN + P_LEN, sizeof(double));
+    if (!image) { RMC_LOG(m, "the initial delay history could not be allocated"); return -1; }
+    memcpy(image, m->y, sizeof(m->y));
+    memcpy(image + Y_LEN, m->p, sizeof(m->p));
+    int result = rmc_event_iterate(m, false) == {{ prefix }}OK && rmc_delay_commit(m, RMC_DELAY_RIGHT) == 0 ? 0 : -1;
+    memcpy(m->y, image, sizeof(m->y));
+    memcpy(m->p, image + Y_LEN, sizeof(m->p));
+#if defined(RMC_OWNED_ASSERTION_EPOCHS)
+    rmc_restore_assertion_epoch(m);
+#endif
+    m->rmc_override_count = 0;
+    rmc_instance_free(m, image);
+    return result;
+}
+{%- endif %}
+
 /* Event Mode: the initial event after initialization, else the state event
    the completed step captured. Without a captured entry (a host-requested
    event), the entry is the current coordinate. A scheduled CS event can
@@ -1557,6 +1588,9 @@ static {{ prefix }}Status rmc_events_update_at(ModelInstance* m, bool* states_ch
     /* delay.rs hold_accepted_history_to: the entry is the event's left limit;
        then the jumps arriving now are read on their right side. */
     if (m->rmc_delay_started && (rmc_delay_accept(m, RMC_DELAY_LEFT) != 0 || (rmc_delay_cross(m, m->time), rmc_delay_refresh(m)) != 0)) return {{ prefix }}Error;
+{%- if nclock > 0 %}
+    if (initial && !m->rmc_delay_started && rmc_delay_start(m) != 0) return {{ prefix }}Error;
+{%- endif %}
 {%- endif %}
     double occurrences[{{ [nclock, 1]|max }}];
     bool clock_active = rmc_prepare_clock_lanes(m, occurrences);

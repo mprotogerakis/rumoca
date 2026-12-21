@@ -242,6 +242,52 @@ equation
   end when;
 end DelayDense;
 
+model DelayStartTick
+  Integer c(start = 0, fixed = true);
+  Real xr;
+  Real d;
+  Integer y;
+equation
+  when sample(0, 1) then
+    c = 1 - pre(c);
+  end when;
+  xr = pre(c);
+  d = delay(xr, 0.1);
+  y = integer(delay(xr, 0.1));
+end DelayStartTick;
+
+model DelayStartTickWithState
+  Real s(start = 0, fixed = true);
+  discrete Real c(start = 2, fixed = true);
+  Real d;
+  Integer y;
+equation
+  der(s) = 1;
+  when sample(0, 1) then
+    c = pre(c) + 1;
+  end when;
+  d = delay(c, 0.1);
+  y = integer(delay(c, 0.1));
+end DelayStartTickWithState;
+
+model DelayInitialAndTick
+  Real s(start = 0, fixed = true);
+  discrete Real c(start = 2, fixed = true);
+  discrete Real e(start = 1, fixed = true);
+  Real d;
+  Real f;
+equation
+  der(s) = 1;
+  when initial() then
+    c = 5;
+  end when;
+  when sample(0, 1) then
+    e = pre(e) + 1;
+  end when;
+  d = delay(c, 0.1);
+  f = delay(e, 0.1);
+end DelayInitialAndTick;
+
 model DelayedSwitch
   Boolean on;
   Real x(start = 40, fixed = true);
@@ -909,6 +955,32 @@ fn packaged_fmi_a_delayed_jump_arriving_at_a_time_event_is_read_on_its_right_sid
     assert_cases_agree(&[
         case("DelayArrivesAtTimeEvent", &["d", "m"]),
         case("DelayArrivesAtDynamicEvent", &["d", "m"]),
+    ]);
+}
+
+/// SPEC_0022 EXPR-027: `delay(u, d)` is `u(time.start)` up to `time.start +
+/// d`, the solution of the initialization problem, `when initial()` included.
+/// A clock ticking at the start instant changes `u` in the first event
+/// iteration of the transient analysis: a jump at `time.start` the delay
+/// transports to `time.start + d`, where the `integer` of the delayed value
+/// switches too. The models of `suite_core/delay_event_jumps.rs`, and one
+/// whose `when initial()` source holds from the start beside a ticking one.
+/// The history started from the initial event's settled values, so the tick's
+/// change reached the delay at once and the `integer` of it never switched.
+#[test]
+fn packaged_fmi_a_start_tick_jump_reaches_a_delay_one_delay_later() {
+    let case = |model, variables| Case {
+        model,
+        variables,
+        stop: 0.5,
+        interval: 0.05,
+        input: &[],
+        reference: Reference::Simulation,
+    };
+    assert_cases_agree(&[
+        case("DelayStartTick", &["d", "y"]),
+        case("DelayStartTickWithState", &["d", "y"]),
+        case("DelayInitialAndTick", &["d", "f"]),
     ]);
 }
 
