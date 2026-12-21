@@ -288,6 +288,14 @@ equation
   f = delay(e, 0.1);
 end DelayInitialAndTick;
 
+model DelayWideMax
+  Real s(start = 0, fixed = true);
+  Real u = time * time;
+  Real d = delay(u, 1, 1000);
+equation
+  der(s) = 1;
+end DelayWideMax;
+
 model DelayedSwitch
   Boolean on;
   Real x(start = 40, fixed = true);
@@ -982,6 +990,23 @@ fn packaged_fmi_a_start_tick_jump_reaches_a_delay_one_delay_later() {
         case("DelayStartTickWithState", &["d", "y"]),
         case("DelayInitialAndTick", &["d", "f"]),
     ]);
+}
+
+/// `delay(u, 1, 1000)` of `u = time^2` reads its history at the delay time in
+/// effect, 1 s: accepted points are kept delayTime / 256 apart, not delayMax /
+/// 256. They were kept 3.9 s apart, so within the run the history held its
+/// first point alone and every read interpolated toward the current value:
+/// d(3) = 6 for 4.
+#[test]
+fn packaged_fmi_a_delay_keeps_its_history_at_the_delay_time_not_delay_max() {
+    assert_cases_agree(&[Case {
+        model: "DelayWideMax",
+        variables: &["u", "d"],
+        stop: 3.0,
+        interval: 0.25,
+        input: &[],
+        reference: Reference::Simulation,
+    }]);
 }
 
 /// A delay keeps at most 1024 history points within its delayMax, and every

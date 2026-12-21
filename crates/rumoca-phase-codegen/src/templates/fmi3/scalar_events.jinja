@@ -205,10 +205,12 @@ static bool rmc_discrete_inputs_changed(const ModelInstance* m) {
    delayTime later, as a time event; from that event on the delayed value
    reads the jump's right side (`crossed`), before it the left one, so no
    integration step sees the jump inside it.
-   - History points closer than delayMax / 256 are not kept (an event's are).
-     A history that would need more than its 1024 points within delayMax is
-     an error, not an oldest point dropped (events closer than about
-     delayMax / 512 fill it). ponytail: fixed capacity in the instance, a
+   - Accepted points closer than delayTime / 256 are not kept (an event's
+     are), and points older than every read at the delay time in effect keep
+     only delayMax / 256 between them (rmc_delay_thin): at most 512 within
+     delayMax besides an event's. A history that would need more than its
+     1024 points is an error, not an oldest point dropped (events closer than
+     about delayMax / 512 fill it). ponytail: fixed capacity in the instance, a
      heap history if a window ever needs more than 1024 points.
    - An integration that restarts from an earlier point first drops the
      points after it (rmc_delay_begin), and history before that point is kept
@@ -340,6 +342,22 @@ static int rmc_delay_push(ModelInstance* m, size_t k, double time, double value)
     t[*n] = time; v[*n] = value; ++*n;
     return 0;
 }
+/* Channel k's points before `horizon` but the last two (the bracket and the
+   stencil neighbour of a read there) thinned to `spacing`: they are read again
+   only if the delay time grows. The first point and an event's pair stay. */
+static void rmc_delay_thin(ModelInstance* m, size_t k, double horizon, double spacing) {
+    double* t = RMC_DELAY_T(m, k); double* v = RMC_DELAY_V(m, k);
+    size_t n = m->rmc_delay_n[k], end = 0, kept = 1;
+    while (end < n && t[end] < horizon) ++end;
+    if (end < 3) return;
+    end -= 2;
+    for (size_t j = 1; j < end; ++j) {
+        if (t[j] != t[j - 1] && t[j] != t[j + 1] && t[j] - t[kept - 1] < spacing) continue;
+        t[kept] = t[j]; v[kept] = v[j]; ++kept;
+    }
+    memmove(t + kept, t + end, (n - end) * sizeof(double)); memmove(v + kept, v + end, (n - end) * sizeof(double));
+    m->rmc_delay_n[k] = kept + n - end;
+}
 /* What a commit records: an accepted step's point, which the spacing may
    skip; an event's left limit, always kept; its right limit, which at the
    left limit makes the pair even unchanged (a kink the smooth stencil must
@@ -383,11 +401,14 @@ static int rmc_delay_commit(ModelInstance* m, int kind) {
             if ((changed || (kind == RMC_DELAY_RIGHT && !paired)) && rmc_delay_push(m, k, time, source[k]) != 0) return -1;
             continue;
         }
-        if (kind == RMC_DELAY_STEP && time - last < delay_max[k] / 256.0) continue;
+        /* The spacing a read at the delay time in effect needs (a delay time
+           of 0 reads the current source; its history is for a later one). */
+        double spacing = (delay_time[k] > 0.0 ? delay_time[k] : delay_max[k]) / 256.0;
+        if (kind == RMC_DELAY_STEP && time - last < spacing) continue;
         /* delay.rs prune_history: the point before the oldest query brackets
            it, the one before that is the stencil's left neighbour. (Before
            the push, which then finds room unless every point is needed.) */
-        double keep_after = fmin(m->rmc_delay_floor, time) - delay_max[k];
+        double oldest = fmin(m->rmc_delay_floor, time), keep_after = oldest - delay_max[k];
         size_t first_after = 0;
         while (first_after < n && t[first_after] < keep_after) ++first_after;
         if (first_after > 2) {
@@ -395,6 +416,7 @@ static int rmc_delay_commit(ModelInstance* m, int kind) {
             memmove(t, t + consumed, (n - consumed) * sizeof(double)); memmove(v, v + consumed, (n - consumed) * sizeof(double));
             m->rmc_delay_n[k] = n - consumed;
         }
+        if (delay_time[k] < delay_max[k]) rmc_delay_thin(m, k, oldest - delay_time[k], delay_max[k] / 256.0);
         if (rmc_delay_push(m, k, time, source[k]) != 0) return -1;
     }
     m->rmc_delay_started = true;
