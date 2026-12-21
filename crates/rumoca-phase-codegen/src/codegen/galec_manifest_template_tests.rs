@@ -875,14 +875,25 @@ enum PolicyBinding {
 }
 
 /// EVERY artifact that prints C identifiers from the checked block — the two
-/// `embedded-c-galec` leaves, both `galec-production` ProductionCode leaves
-/// (which extend them), and the Production Code manifest. A C artifact missing
+/// `embedded-c-galec` leaves, the `embedded-c-galec-binary64` and both
+/// `galec-production` ProductionCode leaves (which extend them), and the
+/// Production Code manifest. A C artifact missing
 /// from this list is a C artifact whose symbols nothing proves came from the
 /// one policy, so `every_c_artifact_template_is_covered` re-derives the list
 /// from the bundles.
-const C_ARTIFACT_TEMPLATES: [(&str, &str, PolicyBinding); 5] = [
+const C_ARTIFACT_TEMPLATES: [(&str, &str, PolicyBinding); 7] = [
     ("embedded-c-galec", "model.c.jinja", PolicyBinding::Imports),
     ("embedded-c-galec", "model.h.jinja", PolicyBinding::Imports),
+    (
+        "embedded-c-galec-binary64",
+        "model.c.jinja",
+        PolicyBinding::Inherits("galec-model.c.jinja"),
+    ),
+    (
+        "embedded-c-galec-binary64",
+        "model.h.jinja",
+        PolicyBinding::Inherits("galec-model.h.jinja"),
+    ),
     (
         "galec-production",
         "model.c.jinja",

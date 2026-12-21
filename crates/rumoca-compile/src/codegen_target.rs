@@ -90,6 +90,10 @@ pub struct TargetManifest {
     pub integer: Option<TargetIntegerDomain>,
     /// Selects arithmetic inside retained typed calls in generated FMI C.
     fmi_call_precision: Option<FmiCallPrecision>,
+    /// The Real format an `algorithm-block` target refines and prints its
+    /// block in: `"binary32"` (the default, the embedded C ABI) or
+    /// `"binary64"`.
+    algorithm_block_real: Option<SolveRealFormat>,
     /// Opts in to fixed Heun substeps bounded by this duration in seconds.
     pub fmi_fixed_step: Option<rumoca_ir_solve::fmi::FixedCoSimulationStep>,
     pub fmi_co_simulation_accuracy: Option<rumoca_ir_solve::fmi::CoSimulationAccuracy>,
@@ -815,10 +819,14 @@ impl TargetManifest {
     }
 
     /// The arithmetic profile an `algorithm-block` target refines its GALEC
-    /// package under: binary32 Real (the embedded C ABI) and the Integer
-    /// domain the manifest declares, which it must.
-    pub fn algorithm_block_profile(&self) -> Result<rumoca_ir_solve::SolveArithmeticProfile> {
-        self.binary32_profile("algorithm-block-integer-domain")
+    /// package under: the Real format `algorithm_block_real` selects
+    /// (binary32, the embedded C ABI, unless it says binary64) and the
+    /// Integer domain the manifest declares, which it must.
+    pub fn algorithm_block_profile(&self) -> Result<SolveArithmeticProfile> {
+        let real = self
+            .algorithm_block_real
+            .unwrap_or(SolveRealFormat::Binary32);
+        self.declared_integer_profile(real, "algorithm-block-integer-domain")
     }
 
     /// The language a lane target prints Solve's typed pure-call owners in.
@@ -838,14 +846,19 @@ impl TargetManifest {
             .as_ref()
             .and_then(|caps| caps.tensor.as_ref());
         if self.typed_owner_language().is_some() && tensor_dtypes(tensor) == ["f32"] {
-            return self.binary32_profile("typed-owner-integer-domain");
+            return self
+                .declared_integer_profile(SolveRealFormat::Binary32, "typed-owner-integer-domain");
         }
         Ok(SolveArithmeticProfile::BINARY64)
     }
 
-    /// Binary32 Real with the declared `[integer]` domain; `feature` names
-    /// the refusal when the manifest declares none.
-    fn binary32_profile(&self, feature: &str) -> Result<SolveArithmeticProfile> {
+    /// `real` with the declared `[integer]` domain; `feature` names the
+    /// refusal when the manifest declares none.
+    fn declared_integer_profile(
+        &self,
+        real: SolveRealFormat,
+        feature: &str,
+    ) -> Result<SolveArithmeticProfile> {
         let target = self.name.as_deref().unwrap_or("custom");
         let integer = self.integer.as_ref().with_context(|| {
             format!(
@@ -855,10 +868,7 @@ impl TargetManifest {
         let domain =
             rumoca_ir_solve::SolveIntegerDomain::construct(integer.minimum, integer.maximum)
                 .map_err(|error| anyhow::anyhow!("target '{target}' [integer] domain: {error}"))?;
-        Ok(SolveArithmeticProfile::construct(
-            rumoca_ir_solve::SolveRealFormat::Binary32,
-            domain,
-        ))
+        Ok(SolveArithmeticProfile::construct(real, domain))
     }
 }
 
@@ -1381,6 +1391,9 @@ fn validate_target_manifest(manifest: &TargetManifest) -> Result<()> {
         validate_target_capabilities(manifest, capabilities)?;
     }
     validate_fmi_options(manifest)?;
+    if manifest.algorithm_block_real.is_some() && manifest.ir != TargetTemplateIr::AlgorithmBlock {
+        bail!("algorithm_block_real is only valid for ir = \"algorithm-block\" targets");
+    }
     for file in &manifest.files {
         if file.each.is_some() && manifest.ir != TargetTemplateIr::Dae {
             bail!(

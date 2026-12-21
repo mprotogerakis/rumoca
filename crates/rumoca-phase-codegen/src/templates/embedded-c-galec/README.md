@@ -37,7 +37,10 @@ application needs plain C rather than an eFMU container.
   The levels are assigned in `codegen/solve_block_renderer.rs`
   (`assign_call_levels`) and `model.h.jinja` prints the unions.
 - GALEC Real values use C99 `float` storage and arithmetic for embedded
-  deployment.
+  deployment. The templates print the Real format of the refined block's
+  arithmetic profile, which the manifest's `algorithm_block_real` selects
+  (default `"binary32"`); `embedded-c-galec-binary64` extends these templates
+  with `"binary64"` and prints `double`.
 - Tensor assignments preserve checked extents and deterministic row-major
   storage.
 - Each source-derived statement retains its stable Modelica source id and exact

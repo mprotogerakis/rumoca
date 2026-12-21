@@ -103,6 +103,10 @@ const BUILTIN_TARGET_SURFACES: &[(&str, CheckedView)] = &[
     ("cuda-ode", CheckedView::CheckedSolveProblem),
     ("dae-modelica", CheckedView::CheckedDaeProjection),
     ("embedded-c-galec", CheckedView::CheckedSolveAlgorithmBlock),
+    (
+        "embedded-c-galec-binary64",
+        CheckedView::CheckedSolveAlgorithmBlock,
+    ),
     ("flat-modelica", CheckedView::MaterializedFlatEquations),
     ("fmi2", CheckedView::CheckedFmiComponent),
     ("fmi3", CheckedView::CheckedFmiComponent),
@@ -290,6 +294,7 @@ fn every_target_that_emits_c_prints_it_from_solve_ir() {
             "c-ode",
             "cuda-ode",
             "embedded-c-galec",
+            "embedded-c-galec-binary64",
             "fmi-ls-dae",
             "fmi-ls-wasm",
             "fmi2",

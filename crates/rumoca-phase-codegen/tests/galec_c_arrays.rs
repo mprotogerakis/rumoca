@@ -1252,10 +1252,11 @@ fn the_kernel_library_carries_a_content_derived_version_no_model_unit_depends_on
     let header = render(&fixture, "kernels.h.jinja").expect("kernel header must render");
     let source = render(&fixture, "model.c.jinja").expect("copy fixture must render");
 
-    let version = format!(
-        "UINT32_C(0x{:08x})",
-        rumoca_phase_codegen::templates::galec_kernel_library_version()
-    );
+    let version = |format| rumoca_phase_codegen::templates::galec_kernel_library_version(format);
+    // The Real format is part of the identity: the binary64 library is
+    // different bytes.
+    assert_ne!(version("binary32"), version("binary64"));
+    let version = format!("UINT32_C(0x{:08x})", version("binary32"));
     assert!(
         header.contains(&format!("#define RUMOCA_GALEC_KERNELS_VERSION {version}")),
         "{header}"

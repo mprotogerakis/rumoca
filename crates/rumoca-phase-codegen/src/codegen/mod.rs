@@ -904,20 +904,20 @@ fn configure_environment(env: &mut Environment<'static>) {
     env.set_debug(true);
     // Fail fast on missing fields/variables in templates.
     env.set_undefined_behavior(UndefinedBehavior::Strict);
-    // Content identity of the emitted GALEC array-kernel library, as the C
-    // sources spell it. It is a global rather than a per-invocation context
-    // entry because it is a property of the compiler build alone: the same
-    // value for every target, every model and every artifact, which is exactly
-    // the claim the generated `#error` guards make.
+    // Content identity of the emitted GALEC array-kernel library for one Real
+    // format, as the C sources spell it. It is a build-wide function rather
+    // than a per-invocation context entry because it is a property of the
+    // compiler build and the format alone: the same value for every target,
+    // every model and every artifact of one format, which is exactly the claim
+    // the generated `#error` guards make.
     //
     // The value published here is the NUMBER. How it is spelled as a C token
     // is the templates' business, not this crate's: SPEC_0029 and SPEC_0034
     // GAL-008 put every C token in the jinja, and a `format!` here that emitted
     // `UINT32_C(...)` would be this crate authoring C.
-    env.add_global(
-        "galec_kernels_version",
-        minijinja::Value::from(templates::galec_kernel_library_version()),
-    );
+    env.add_function("galec_kernels_version", |real_format: &str| {
+        templates::galec_kernel_library_version(real_format)
+    });
     // The projection kernel's inlining bound, one number for every component.
     env.add_global(
         "rmc_inline_program_max_ops",

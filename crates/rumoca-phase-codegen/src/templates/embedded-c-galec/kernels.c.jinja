@@ -7,7 +7,13 @@
     because every parameter is rank 1 -- C99 has no implicit conversion from
     pointer-to-array-of-T to pointer-to-array-of-const-T, so a kernel that took
     a rank > 1 operand could not have been const-correct without a cast this
-    target prohibits. Taking rows instead is what keeps both properties. -#}
+    target prohibits. Taking rows instead is what keeps both properties.
+
+    The Real C type follows the target's Real format, as in `kernels.h.jinja`.
+    -#}
+{%- set real_format = solve_block.arithmetic.real_format if solve_block is defined else "binary32" -%}
+{%- set real = "double" if real_format == "binary64" else "float" -%}
+{%- set zero = "0.0" if real_format == "binary64" else "0.0f" -%}
 {#- No `block conformance` here, deliberately. The version constant hashes
     the two BASE kernel templates, so "same bytes ⇒ same constant" (and its
     useful contrapositive: a constant mismatch proves different bytes) holds
@@ -18,11 +24,12 @@
     the constant exists to surface early. Conformance claims belong to the
     model artifacts beside this file. -#}
 /* rumoca GALEC array kernels
- * Target-agnostic translation unit: every rumoca C target emits this file
- * with byte-identical content. RUMOCA_GALEC_KERNELS_VERSION is a 32-bit
- * digest of the producing templates — a mismatch tripwire, not an identity
- * certificate; see rumoca_galec_kernels.h. Conformance claims live in the
- * model artifacts emitted beside it, not here.
+ * Target-agnostic translation unit: every rumoca C target of one Real format
+ * emits this file with byte-identical content. RUMOCA_GALEC_KERNELS_VERSION
+ * is a 32-bit digest of the producing templates and the Real format — a
+ * mismatch tripwire, not an identity certificate; see
+ * rumoca_galec_kernels.h. Conformance claims live in the model artifacts
+ * emitted beside it, not here.
  * Designed for the MISRA C:2023 assurance profile in SPEC_0034 GAL-029/030.
  * MISRA compliance and DO-178C compliance are not claimed. */
 
@@ -34,11 +41,11 @@
    bodies. Both templates' bytes feed RUMOCA_GALEC_KERNELS_VERSION, so a body's
    location does not affect the version check. #}
 /* The header this was compiled against must be the one emitted beside it. */
-#if RUMOCA_GALEC_KERNELS_VERSION != UINT32_C(0x{{ "%08x" | format(galec_kernels_version) }})
-#error "rumoca_galec_kernels.c and rumoca_galec_kernels.h come from different rumoca builds"
+#if RUMOCA_GALEC_KERNELS_VERSION != UINT32_C(0x{{ "%08x" | format(galec_kernels_version(real_format)) }})
+#error "rumoca_galec_kernels.c and rumoca_galec_kernels.h come from different rumoca builds or Real formats"
 #endif
 
-void rumoca_galec_copy_real(int32_t count, float target[], const float source[]) {
+void rumoca_galec_copy_real(int32_t count, {{ real }} target[], const {{ real }} source[]) {
     for (int32_t element = INT32_C(0); element < count; ++element) {
         target[element] = source[element];
     }
@@ -56,7 +63,7 @@ void rumoca_galec_copy_boolean(int32_t count, bool target[], const bool source[]
     }
 }
 
-void rumoca_galec_fill_real(int32_t count, float target[], float value) {
+void rumoca_galec_fill_real(int32_t count, {{ real }} target[], {{ real }} value) {
     for (int32_t element = INT32_C(0); element < count; ++element) {
         target[element] = value;
     }
@@ -74,15 +81,15 @@ void rumoca_galec_fill_boolean(int32_t count, bool target[], bool value) {
     }
 }
 
-float rumoca_galec_dot_real(int32_t count, const float lhs[], const float rhs[]) {
-    float accumulator = 0.0f;
+{{ real }} rumoca_galec_dot_real(int32_t count, const {{ real }} lhs[], const {{ real }} rhs[]) {
+    {{ real }} accumulator = {{ zero }};
     for (int32_t element = INT32_C(0); element < count; ++element) {
         accumulator = accumulator + (lhs[element] * rhs[element]);
     }
     return accumulator;
 }
 
-void rumoca_galec_scaled_add_real(int32_t count, float target[], float scale, const float source[]) {
+void rumoca_galec_scaled_add_real(int32_t count, {{ real }} target[], {{ real }} scale, const {{ real }} source[]) {
     for (int32_t element = INT32_C(0); element < count; ++element) {
         target[element] = target[element] + (scale * source[element]);
     }

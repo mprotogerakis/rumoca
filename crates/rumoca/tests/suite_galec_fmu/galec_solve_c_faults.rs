@@ -296,7 +296,7 @@ pub(super) fn element(value: &TypedValue) -> String {
             SolveValueKind::Real32(bits) => format!("{bits:08x}"),
             SolveValueKind::Integer(value) => format!("{:08x}", *value as i32 as u32),
             SolveValueKind::Boolean(value) => format!("{}", u8::from(*value)),
-            SolveValueKind::Real64(bits) => panic!("binary64 element {bits:#x}"),
+            SolveValueKind::Real64(bits) => format!("{bits:016x}"),
         })
         .collect::<Vec<_>>()
         .join(",")

@@ -1,3 +1,4 @@
+mod algorithm_block_real;
 mod bulk_owner_union;
 mod each_files;
 mod manifest_files;

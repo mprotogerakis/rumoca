@@ -91,6 +91,8 @@ fn every_template_that_prints_solve_c_belongs_to_an_algorithm_block_target() {
         [
             ("embedded-c-galec", "model.c.jinja"),
             ("embedded-c-galec", "model.h.jinja"),
+            ("embedded-c-galec-binary64", "model.c.jinja"),
+            ("embedded-c-galec-binary64", "model.h.jinja"),
             ("galec-production", "model.c.jinja"),
             ("galec-production", "model.h.jinja"),
             ("galec-production", "pc_manifest.xml.jinja"),

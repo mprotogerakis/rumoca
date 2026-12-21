@@ -9,10 +9,18 @@
     per-model subset would defeat that: six subsets are six different files with
     six different checksums that cannot be deduplicated at all.
 
-    Nothing in this template reads the model view. The only substituted value is
-    the library version, which is derived from the bytes of these two templates
-    (see `templates::galec_kernel_library_version`) and therefore depends on the
-    compiler build alone -- not on the date, the model, or the machine. -#}
+    Nothing in this template reads the model. The substituted values are the
+    Real C type of the target's arithmetic profile (`float` for binary32,
+    `double` for binary64: the refined block carries the format the target's
+    manifest selects, and a render without one is binary32) and the library
+    version, which is derived from the bytes of these two templates and that
+    format (see `templates::galec_kernel_library_version`) and therefore
+    depends on the compiler build and the format alone -- not on the date, the
+    model, or the machine. -#}
+{%- set real_format = solve_block.arithmetic.real_format if solve_block is defined else "binary32" -%}
+{%- set real = "double" if real_format == "binary64" else "float" -%}
+{%- set zero = "0.0" if real_format == "binary64" else "0.0f" -%}
+{%- set precision = "double-precision" if real_format == "binary64" else "single-precision" -%}
 {#- No `block conformance` here, deliberately — see kernels.c.jinja: with no
     block to override, an extending target structurally cannot make its
     kernel bytes differ from the base render, which is what keeps one
@@ -20,13 +28,14 @@
     targets (same bytes ⇒ same constant; the 32-bit digest makes the
     converse a tripwire, not a certificate). -#}
 /* rumoca GALEC array kernels
- * Target-agnostic translation unit: every rumoca C target emits this file
- * with byte-identical content. RUMOCA_GALEC_KERNELS_VERSION is a 32-bit
- * FNV-1a digest of the templates that produced the pair: a version mismatch
- * proves the sources come from different builds, while a match does not
- * prove byte identity (a 32-bit digest can collide) — content-hash the
- * files themselves where identity must be certified. Conformance claims
- * live in the model artifacts emitted beside it, not here.
+ * Target-agnostic translation unit: every rumoca C target of one Real format
+ * emits this file with byte-identical content. RUMOCA_GALEC_KERNELS_VERSION
+ * is a 32-bit FNV-1a digest of the templates and the Real format that
+ * produced the pair: a version mismatch proves the sources come from
+ * different builds or formats, while a match does not prove byte identity
+ * (a 32-bit digest can collide) — content-hash the files themselves where
+ * identity must be certified. Conformance claims live in the model
+ * artifacts emitted beside it, not here.
  * Designed for the MISRA C:2023 assurance profile in SPEC_0034 GAL-029/030.
  * MISRA compliance and DO-178C compliance are not claimed. */
 
@@ -76,31 +85,31 @@
 #include <stdint.h>
 
 /* Content identity of this kernel library. Derived from the emitting
- * templates' bytes, so two rumoca builds agree on it if and only if they emit
- * byte-identical kernels. */
-#define RUMOCA_GALEC_KERNELS_VERSION UINT32_C(0x{{ "%08x" | format(galec_kernels_version) }})
+ * templates' bytes and the Real format, so two rumoca builds agree on it if
+ * and only if they emit byte-identical kernels. */
+#define RUMOCA_GALEC_KERNELS_VERSION UINT32_C(0x{{ "%08x" | format(galec_kernels_version(real_format)) }})
 
 /* Copy a run of `count` elements from `source` to `target`, element 0 first.
  * `source` and `target` may overlap; a forward copy then reproduces exactly
  * what the open-coded loop produced. */
-void rumoca_galec_copy_real(int32_t count, float target[], const float source[]);
+void rumoca_galec_copy_real(int32_t count, {{ real }} target[], const {{ real }} source[]);
 void rumoca_galec_copy_integer(int32_t count, int32_t target[], const int32_t source[]);
 void rumoca_galec_copy_boolean(int32_t count, bool target[], const bool source[]);
 
 /* Set every one of `count` elements of `target` to `value`. `value` is taken by
  * value, so it cannot alias `target`. */
-void rumoca_galec_fill_real(int32_t count, float target[], float value);
+void rumoca_galec_fill_real(int32_t count, {{ real }} target[], {{ real }} value);
 void rumoca_galec_fill_integer(int32_t count, int32_t target[], int32_t value);
 void rumoca_galec_fill_boolean(int32_t count, bool target[], bool value);
 
 /* Inner product of two runs of `count` Real elements: the sum, over ascending
- * element index, of `lhs[e] * rhs[e]`, accumulated in a single-precision
- * accumulator initialised to +0.0f.
+ * element index, of `lhs[e] * rhs[e]`, accumulated in a {{ precision }}
+ * accumulator initialised to +{{ zero }}.
  *
  * The accumulation order, the accumulator's precision and the multiplication's
  * operand order are all part of the contract: this kernel replaces an emitted
  * loop that summed the identical products in the identical order into an
- * identical `float` accumulator, and it must therefore produce identical bits,
+ * identical `{{ real }}` accumulator, and it must therefore produce identical bits,
  * including for NaN operands whose payload propagation depends on operand
  * order. Do not reassociate, do not widen the accumulator, and do not build
  * this with contraction enabled (`-ffp-contract=off`): a fused multiply-add
@@ -108,20 +117,20 @@ void rumoca_galec_fill_boolean(int32_t count, bool target[], bool value);
  *
  * `lhs` and `rhs` may alias each other and may be the same run; neither is
  * written. */
-float rumoca_galec_dot_real(int32_t count, const float lhs[], const float rhs[]);
+{{ real }} rumoca_galec_dot_real(int32_t count, const {{ real }} lhs[], const {{ real }} rhs[]);
 
 /* Accumulate a scaled run into another: for ascending `e` below `count`,
  * `target[e] = target[e] + (scale * source[e])`.
  *
  * This is the innermost step of a matrix product written so that both operands
  * are contiguous runs. As with the inner product, the operand order of the
- * multiply and the single-precision accumulation are part of the contract.
+ * multiply and the {{ precision }} accumulation are part of the contract.
  *
  * `target` and `source` MUST NOT overlap: `target` is written as the loop
  * proceeds, so an overlap would feed written elements back into later reads.
  * The generator only emits this call where the target and the source are
  * distinct declared objects. */
-void rumoca_galec_scaled_add_real(int32_t count, float target[], float scale, const float source[]);
+void rumoca_galec_scaled_add_real(int32_t count, {{ real }} target[], {{ real }} scale, const {{ real }} source[]);
 
 /* Fixed-count specializations of the Real kernels above, for the short run
  * lengths that dominate estimator-class blocks. Each `_N` function is the
@@ -145,26 +154,26 @@ void rumoca_galec_scaled_add_real(int32_t count, float target[], float scale, co
  * templates, so relocating a body from the `.c` into this header keeps the
  * check consistent. */
 {% for count in [3, 15, 24] %}
-static inline void rumoca_galec_copy_real_{{ count }}(float target[], const float source[]) {
+static inline void rumoca_galec_copy_real_{{ count }}({{ real }} target[], const {{ real }} source[]) {
 {% for element in range(count) %}    target[{{ element }}] = source[{{ element }}];
 {% endfor -%}
 }
 {% endfor %}
 {%- for count in [2, 3, 15] %}
-static inline void rumoca_galec_fill_real_{{ count }}(float target[], float value) {
+static inline void rumoca_galec_fill_real_{{ count }}({{ real }} target[], {{ real }} value) {
 {% for element in range(count) %}    target[{{ element }}] = value;
 {% endfor -%}
 }
 {% endfor %}
 {%- for count in [6, 12, 15] %}
-static inline float rumoca_galec_dot_real_{{ count }}(const float lhs[], const float rhs[]) {
-    float accumulator = 0.0f;
+static inline {{ real }} rumoca_galec_dot_real_{{ count }}(const {{ real }} lhs[], const {{ real }} rhs[]) {
+    {{ real }} accumulator = {{ zero }};
 {% for element in range(count) %}    accumulator = accumulator + (lhs[{{ element }}] * rhs[{{ element }}]);
 {% endfor %}    return accumulator;
 }
 {% endfor %}
 {%- for count in [2, 3, 6, 12, 15] %}
-static inline void rumoca_galec_scaled_add_real_{{ count }}(float target[], float scale, const float source[]) {
+static inline void rumoca_galec_scaled_add_real_{{ count }}({{ real }} target[], {{ real }} scale, const {{ real }} source[]) {
 {% for element in range(count) %}    target[{{ element }}] = target[{{ element }}] + (scale * source[{{ element }}]);
 {% endfor -%}
 }

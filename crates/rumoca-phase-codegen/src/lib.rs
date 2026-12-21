@@ -227,7 +227,9 @@ pub mod templates {
         ("embedded-c-galec", "kernels.c.jinja"),
     ];
 
-    /// Content identity of the GALEC array-kernel library this build emits,
+    /// Content identity of the GALEC array-kernel library this build emits
+    /// for one Real format (`real_format`, a Solve arithmetic profile's
+    /// `real_format` as the templates read it: `"binary32"` or `"binary64"`),
     /// printed into the generated `rumoca_galec_kernels.h` as
     /// `RUMOCA_GALEC_KERNELS_VERSION`. The Solve-printed model units (#483)
     /// call no kernel, so none of them checks it; it identifies the library
@@ -246,22 +248,24 @@ pub mod templates {
     ///
     /// Hashing the templates rather than the rendered files avoids a
     /// circularity: the rendered files contain this value. It loses nothing,
-    /// because the rendering is a pure function of the template bytes (neither
-    /// template reads the model view).
+    /// because the rendering is a pure function of the template bytes and the
+    /// Real format (neither template reads anything else of the model view),
+    /// and the format's name is hashed after the templates.
     ///
     /// FNV-1a/32. The digest only has to be stable and well mixed; nothing here
     /// is a security property.
-    pub fn galec_kernel_library_version() -> u32 {
-        let mut hash: u32 = 0x811c_9dc5;
-        for (target, template) in GALEC_KERNEL_LIBRARY_TEMPLATES {
-            let source = builtin_template_source(target, template)
-                .expect("the GALEC kernel library templates are bundled with the compiler");
-            for byte in source.as_bytes() {
-                hash ^= u32::from(*byte);
-                hash = hash.wrapping_mul(0x0100_0193);
-            }
-        }
-        hash
+    pub fn galec_kernel_library_version(real_format: &str) -> u32 {
+        let sources = GALEC_KERNEL_LIBRARY_TEMPLATES.map(|(target, template)| {
+            builtin_template_source(target, template)
+                .expect("the GALEC kernel library templates are bundled with the compiler")
+        });
+        sources
+            .iter()
+            .flat_map(|source| source.bytes())
+            .chain(real_format.bytes())
+            .fold(0x811c_9dc5, |hash: u32, byte| {
+                (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+            })
     }
 
     /// Every template published to the shared render environment, sorted by

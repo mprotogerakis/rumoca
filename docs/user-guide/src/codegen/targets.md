@@ -30,6 +30,7 @@ Built-in targets include:
 | `galec` | algorithm-code | eFMI | Algorithm Code eFMU container |
 | `galec-production` | algorithm-block | eFMI | Production Code eFMU container, rendered from the checked `SolveAlgorithmBlock` |
 | `embedded-c-galec` | algorithm-block | compiled | GALEC-derived embedded C from the checked `SolveAlgorithmBlock`, without an eFMI container |
+| `embedded-c-galec-binary64` | algorithm-block | compiled | The same embedded C with binary64 (`double`) Real storage and arithmetic |
 
 Targets without a complete checked artifact and executable or independent
 validation evidence are intentionally absent. Rumoca does not expose aliases

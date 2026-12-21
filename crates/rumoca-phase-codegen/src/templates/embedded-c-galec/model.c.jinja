@@ -17,9 +17,9 @@
 {%- set c_symbols = c_symbol_policy.symbols -%}
 {%- set c_state_symbols = c_symbol_policy.state_symbols -%}
 {%- set c_model = symbol(c_symbols, algorithm_code.block_name) -%}
-{#- The ABI stores Real as float and Integer as int32_t: only the
-    binary32/signed32 profile refines into it. -#}
-{%- if solve_block.arithmetic.real_format != "binary32" -%}{{ fail("unsupported-feature:embedded-c-solve:real-format") }}{%- endif -%}
+{#- The ABI stores Real as float (binary32) or double (binary64) and
+    Integer as int32_t: only those profiles refine into it. -#}
+{%- if solve_block.arithmetic.real_format not in ["binary32", "binary64"] -%}{{ fail("unsupported-feature:embedded-c-solve:real-format") }}{%- endif -%}
 {%- set integers = solve_block.arithmetic.integer_domain -%}
 {%- if integers.minimum|string != "-2147483648" or integers.maximum|string != "2147483647" -%}{{ fail("unsupported-feature:embedded-c-solve:integer-domain") }}{%- endif -%}
 {%- set fields = namespace(names=[]) -%}
@@ -42,7 +42,7 @@
 {%- endmacro -%}
 
 {%- macro field_ctype(ty) -%}
-{%- if ty.scalar.kind == "real" -%}float{%- elif ty.scalar.kind == "integer" -%}int32_t{%- else -%}bool{%- endif -%}
+{%- if ty.scalar.kind == "real" -%}{{ ctype(ty) }}{%- elif ty.scalar.kind == "integer" -%}int32_t{%- else -%}bool{%- endif -%}
 {%- endmacro -%}
 
 {%- macro int64(value) -%}

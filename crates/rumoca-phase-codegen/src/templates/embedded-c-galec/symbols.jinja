@@ -53,6 +53,13 @@
     "sinf", "cosf", "tanf", "asinf", "acosf", "atanf", "atan2f",
     "sinhf", "coshf", "tanhf", "powf"
 ] -%}
+{#- A binary64 block calls the unsuffixed <math.h> functions instead. -#}
+{%- set binary64 = solve_block is defined and solve_block.arithmetic.real_format == "binary64" -%}
+{%- set reserved = reserved + ([
+    "fabs", "sqrt", "exp", "log", "log10", "floor", "ceil", "trunc",
+    "sin", "cos", "tan", "asin", "acos", "atan", "atan2",
+    "sinh", "cosh", "tanh", "pow"
+] if binary64 else []) -%}
 {#- The identifiers the `rumoca_galec_` helper bodies in `model.c.jinja`
     declare themselves: `value`/`extent` (bounded_index, sign, and square),
     `u1`/`u2` (the Real min/max helpers), `status`/`lhs`/`rhs` (the six

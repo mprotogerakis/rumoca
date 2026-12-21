@@ -7,7 +7,7 @@ container.
 
 ## The three targets
 
-All three GALEC targets consume the `dae` IR and accept **fixed-sample
+All GALEC targets consume the `dae` IR and accept **fixed-sample
 discrete models only** — models with no continuous states and no `der()`.
 
 | Target | Output | eFMI container? |
@@ -15,6 +15,7 @@ discrete models only** — models with no continuous states and no `der()`.
 | `galec` | eFMI Algorithm Code eFMU: `AlgorithmCode/Model.alg` + `manifest.xml`, plus `__content.xml` and `schemas/` | Yes |
 | `galec-production` | eFMI Production Code eFMU: adds `ProductionCode/` C99 + LogicalData manifest, co-emits the `AlgorithmCode/` representation | Yes |
 | `embedded-c-galec` | GALEC-derived embedded C (`.h` + `.c`): block-state struct with `startup`/`recalibrate`/`dostep` | No — not an eFMI container |
+| `embedded-c-galec-binary64` | The same embedded C in `double` (binary64) instead of `float` | No — not an eFMI container |
 
 The **eFMI container?** column describes the CLI packaging step. The GUI's
 Generate Code (below) renders the inspectable `.alg`/`.h`/`.c` sources for any
@@ -42,7 +43,10 @@ out/
 ```
 
 The `embedded-c-galec` target instead writes plain `out/Model.h` and
-`out/Model.c` — no manifest and no container.
+`out/Model.c` — no manifest and no container. `embedded-c-galec-binary64`
+writes the same files with binary64 Real; a custom target selects the format
+with `algorithm_block_real = "binary32"` (default) or `"binary64"` in its
+`target.toml`.
 
 ## Code generation in the GUI
 

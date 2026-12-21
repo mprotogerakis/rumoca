@@ -10,11 +10,11 @@
 {%- set c_symbols = c_symbol_policy.symbols -%}
 {%- set c_state_symbols = c_symbol_policy.state_symbols -%}
 {%- set c_model = symbol(c_symbols, algorithm_code.block_name) -%}
-{%- if solve_block.arithmetic.real_format != "binary32" -%}{{ fail("unsupported-feature:embedded-c-solve:real-format") }}{%- endif -%}
+{%- if solve_block.arithmetic.real_format not in ["binary32", "binary64"] -%}{{ fail("unsupported-feature:embedded-c-solve:real-format") }}{%- endif -%}
 {%- set integers = solve_block.arithmetic.integer_domain -%}
 {%- if integers.minimum|string != "-2147483648" or integers.maximum|string != "2147483647" -%}{{ fail("unsupported-feature:embedded-c-solve:integer-domain") }}{%- endif -%}
 {%- macro c_type(kind) -%}
-{%- if kind == "real" -%}float{%- elif kind == "integer" -%}int32_t{%- elif kind == "boolean" -%}bool{%- else -%}{{ fail_closed_scalar_type }}{%- endif -%}
+{%- if kind == "real" -%}{{ "float" if solve_block.arithmetic.real_format == "binary32" else "double" }}{%- elif kind == "integer" -%}int32_t{%- elif kind == "boolean" -%}bool{%- else -%}{{ fail_closed_scalar_type }}{%- endif -%}
 {%- endmacro -%}
 {#- The Solve program digest follows the banner block, outside it, so a target
     that overrides the banner still records which refined block it printed

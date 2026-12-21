@@ -1,0 +1,77 @@
+version = 1
+ir = "algorithm-block"
+reads = ["solve"]
+name = "embedded-c-galec-binary64"
+# The `embedded-c-galec` export in binary64: the same templates (each file
+# below extends its shared base) refined and printed under a binary64 Real
+# profile, for a host or a target with a double-precision FPU. Like
+# `embedded-c-galec` it is the non-eFMI track (SPEC_0034 GAL-024).
+description = "GALEC-derived embedded C export in binary64 (double Real; block-state struct + startup/recalibrate/dostep over the projected GALEC block) for fixed-sample discrete models — NOT an eFMI Production Code container (SPEC_0034 GAL-024)"
+execution_mode = "compiled"
+deployment_class = "cpu"
+readiness_level = 2
+# The Real format the GALEC block is refined and printed in: `double`
+# storage and arithmetic, unsuffixed literals and <math.h> functions.
+algorithm_block_real = "binary64"
+completion_message = """GALEC-derived embedded C sources (binary64 Real) compiled to: {{ out_dir }}
+  rumoca_galec_kernels.h  shared array-kernel prototypes (model-independent)
+  rumoca_galec_kernels.c  shared array-kernel definitions (model-independent)
+  {{ model_name }}.h   block-state struct + startup/recalibrate/dostep prototypes
+  {{ model_name }}.c   method definitions printed from the refined Solve block
+This is a GALEC-derived embedded C export, NOT an eFMI Production Code
+container (SPEC_0034 GAL-024): no eFMU manifest mapping is emitted.
+Safety assurance: designed for the MISRA C:2023 profile in GAL-029/030;
+MISRA compliance and DO-178C compliance are not claimed.
+Compile preflight: cc -O2 -std=c99 -pedantic -Wall -Wextra -Wconversion
+  -Wsign-conversion -Wshadow -Wundef -Wcast-qual -Wstrict-prototypes
+  -Wmissing-prototypes -Werror -c {{ out_dir }}/rumoca_galec_kernels.c {{ out_dir }}/{{ model_name }}.c
+The model unit has no dependency on the kernel library; the kernel files are
+still emitted (with their content-derived RUMOCA_GALEC_KERNELS_VERSION, which
+differs from the binary32 library's) so existing build lists keep working.
+Target build: add -ffp-contract=off, so each operation rounds to double as
+the Solve evaluator computes it, and -fno-math-errno: the generated code
+never reads errno."""
+
+# GAL-028: the target's Integer execution domain, as in `embedded-c-galec`.
+[integer]
+minimum = -2147483648
+maximum = 2147483647
+
+# The generic DAE capability gates of `embedded-c-galec` (SPEC_0034 GAL-006):
+# both consume the same DAE → GALEC projection.
+[capabilities]
+continuous_states = false
+residual_equations = false
+external_functions = false
+external_tables = false
+random = false
+initialization = false
+events = true
+runtime_events = false
+clocks = true
+dynamic_ranges = false
+dynamic_derivative_subscripts = false
+forward_ad = false
+reverse_ad = false
+dynamic_control_flow = false
+host_callbacks = false
+
+[[files]]
+path = "rumoca_galec_kernels.h"
+template = "kernels.h.jinja"
+
+[[files]]
+path = "rumoca_galec_kernels.c"
+template = "kernels.c.jinja"
+
+[[files]]
+path = "{{ model_name }}.h"
+template = "model.h.jinja"
+
+[[files]]
+path = "{{ model_name }}.c"
+template = "model.c.jinja"
+
+[[files]]
+path = ".clang-format"
+template = "clang_format.jinja"
