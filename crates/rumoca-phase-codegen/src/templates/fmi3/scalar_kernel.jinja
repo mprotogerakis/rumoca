@@ -1279,9 +1279,12 @@ static {{ prefix }}Status integrate_heun(ModelInstance* m, double start, double 
         }
 {%- if fmi.delays > 0 %}
         const double bound = m->rmc_delay_step > 0.0 ? fmin(max_step, m->rmc_delay_step) : max_step;
-        const double next = end - start <= bound ? end : start + bound;
+        /* A substep that lands within rounding of the end (substeps summed up to
+           it) ends there exactly, not a rounding short: a delay's history
+           would get a point there, beside the next step's jump at `end`. */
+        const double next = end - start <= bound || end - (start + bound) <= 64.0 * DBL_EPSILON * fabs(end) ? end : start + bound;
 {%- else %}
-        const double next = end - start <= max_step ? end : start + max_step;
+        const double next = end - start <= max_step || end - (start + max_step) <= 64.0 * DBL_EPSILON * fabs(end) ? end : start + max_step;
 {%- endif %}
         const double h = next - start;
         if (!(h > 0.0)) {
@@ -1452,7 +1455,11 @@ static {{ prefix }}Status {{ cs_integrator(fmi) }}(ModelInstance* m, double star
            only accepted history (the bound as the start's evaluation left it). */
         if (m->rmc_delay_step > 0.0 && h > m->rmc_delay_step) h = m->rmc_delay_step;
 {%- endif %}
-        const bool last = h >= end - t;
+        /* A substep that lands within rounding of the end (substeps summed up
+           to it) is the last and ends there exactly, not a rounding short: a
+           delay's history would get a point there, beside the next step's jump
+           at `end`, and its cubic read would span the two. */
+        const bool last = h >= end - t || end - (t + h) <= 64.0 * DBL_EPSILON * fabs(end);
         if (last) h = end - t;
         if (!(h > 0.0) || t + h == t) {
             RMC_LOG(m, underflowed[retrying]);

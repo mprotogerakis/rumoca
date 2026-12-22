@@ -288,6 +288,15 @@ equation
   f = delay(e, 0.1);
 end DelayInitialAndTick;
 
+model DelayLagSquare
+  input Real u(start = 0);
+  Real s = if u > 5 then u else 0;
+  Real d = delay(s, 0.001);
+  Real x(start = 0, fixed = true);
+equation
+  der(x) = (d - x) / 0.2;
+end DelayLagSquare;
+
 model DelayWideMax
   Real s(start = 0, fixed = true);
   Real u = time * time;
@@ -1007,6 +1016,58 @@ fn packaged_fmi_a_delay_keeps_its_history_at_the_delay_time_not_delay_max() {
         input: &[],
         reference: Reference::Simulation,
     }]);
+}
+
+/// A Co-Simulation step's substeps can sum to a rounding short of its end
+/// (ten of 1 ms from 9.24 reached 9.2499999999999947). The delay's history then
+/// held a point there, beside the next step's jump recorded at the step's end,
+/// and its cubic read spanned the two, 5e-15 apart: 1e11 for a jump of 4, and a
+/// lag behind the delay ran to 3e8 (fabelica's laboratory rig as an FMU). A
+/// square wave of 0 and 10 jumping at communication points, through a switch
+/// (`if u > 5 then u else 0`: its event records the jump's two sides, the left
+/// one at the new input, 0 where it fell) under `delay(s, 0.001)`, whose bound
+/// makes ten substeps a step: the lag behind it stays within 0 and 10, and the
+/// delay reads its input.
+#[test]
+fn packaged_fmi_a_delay_read_never_spans_a_jump_a_rounding_away() {
+    if !conformance_prerequisites_are_available() {
+        return;
+    }
+    assert_pinned_fmpy();
+    let standards = standard_roots();
+    let work = tempdir().expect("delay jump FMI work directory");
+    let driver = work.path().join("events.py");
+    fs::write(&driver, DRIVER).expect("write the FMPy event driver");
+    let square: Vec<(f64, f64)> = (0..40)
+        .flat_map(|k| {
+            let (at, level) = (k as f64 * 0.05, if k % 2 == 0 { 0.0 } else { 10.0 });
+            [(at, level), (at + 0.05, level)]
+        })
+        .collect();
+    let case = Case {
+        model: "DelayLagSquare",
+        variables: &["u", "d", "x"],
+        stop: 2.0,
+        interval: 0.01,
+        input: Box::leak(square.into_boxed_slice()),
+        reference: Reference::Simulation,
+    };
+    let compiled = rumoca::Compiler::new()
+        .model(case.model)
+        .compile_str(SOURCE, "Events.mo")
+        .expect("compile DelayLagSquare");
+    for (target, standard) in [("fmi2", &standards.0), ("fmi3", &standards.1)] {
+        let importer = tempdir().expect("create FMI importer work directory");
+        let fmu = imported_fmu(work.path(), importer.path(), &compiled, &case, target, standard);
+        let [_, co_simulation] = fmu_rows(&driver, &fmu.archive, &case);
+        for (time, row) in &co_simulation {
+            let (d, x) = (row[1], row[2]);
+            assert!((-1.0e-9..=10.0 + 1.0e-9).contains(&x), "{target} CoSimulation x at t = {time}: {x}");
+            // (the input 1 ms before: the level of the 50 ms it falls in)
+            let level = if ((time - 0.001).max(0.0) / 0.05).floor() as i64 % 2 == 0 { 0.0 } else { 10.0 };
+            assert!((d - level).abs() <= 1.0e-9 || (time - 0.001).rem_euclid(0.05) < 1.0e-6, "{target} CoSimulation d at t = {time}: {d}, not {level}");
+        }
+    }
 }
 
 /// A delay keeps at most 1024 history points within its delayMax, and every

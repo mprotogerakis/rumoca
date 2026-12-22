@@ -261,10 +261,14 @@ static bool rmc_delay_pair(const double* t, size_t n, size_t upper, double q, si
 static bool rmc_delay_smooth(const double* t, const double* v, size_t n, size_t upper, double next_t, double next_v, double q, double* out) {
     size_t lower = upper - 1, c = 0;
     double st[4], sv[4];
-    if (lower >= 1 && t[lower - 1] < t[lower]) { st[c] = t[lower - 1]; sv[c++] = v[lower - 1]; }
+    /* Points within the event time tolerance of each other are one instant,
+       a jump's sides: no stencil spans them (its weights would grow with the
+       inverse of their distance). */
+    if (rmc_time_match(t[lower], next_t)) return false;
+    if (lower >= 1 && t[lower - 1] < t[lower] && !rmc_time_match(t[lower - 1], t[lower])) { st[c] = t[lower - 1]; sv[c++] = v[lower - 1]; }
     st[c] = t[lower]; sv[c++] = v[lower];
     st[c] = next_t; sv[c++] = next_v;
-    if (upper + 1 < n && t[upper + 1] > next_t) { st[c] = t[upper + 1]; sv[c++] = v[upper + 1]; }
+    if (upper + 1 < n && t[upper + 1] > next_t && !rmc_time_match(t[upper + 1], next_t)) { st[c] = t[upper + 1]; sv[c++] = v[upper + 1]; }
     if (c < 3) return false;
     for (size_t i = 0; i != c; ++i) if (!isfinite(sv[i])) return false;
     /* Offsets from the lower point: a constant run reads back exactly. */
