@@ -425,19 +425,43 @@ fn lower_structured_discrete_value_owner<'dae>(
         let variable = dae::VariableId::from(target);
         let clock = clocks.variable_owner(variable);
         let sampled = clocks.variable_is_sampled(variable);
-        let (base_ops, load_strides, const_strides) =
-            structured_map_program(StructuredMapProgramInput {
-                view,
-                layout,
-                derivatives: layout.derivatives,
-                domain_id: structure.domain(),
-                domain: &domain,
-                scalar_view: structure.scalar_view(),
-                value,
-                clock,
-                sampled,
-                span,
-            })?;
+        let program = structured_map_program(StructuredMapProgramInput {
+            view,
+            layout,
+            derivatives: layout.derivatives,
+            domain_id: structure.domain(),
+            domain: &domain,
+            scalar_view: structure.scalar_view(),
+            value,
+            clock,
+            sampled,
+            span,
+        });
+        let (base_ops, load_strides, const_strides) = match program {
+            Ok(program) => program,
+            // (a body whose points are no one affine program, `y = {true, false, true}`:
+            // one scalar row a point, each its point's program, as an array binding's)
+            Err(LowerError::NonComputable { reason, .. })
+                if clock.is_none() && reason.starts_with(NON_AFFINE_BODY) =>
+            {
+                lower_structured_value_as_scalar_rows(
+                    view,
+                    layout,
+                    rows,
+                    StructuredScalarRows {
+                        domain_id: structure.domain(),
+                        domain: &domain,
+                        scalar_view: structure.scalar_view(),
+                        target: target.index(),
+                        variable,
+                        value,
+                        span,
+                    },
+                )?;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let output_map =
             solve::TensorOutputMap::dense_contiguous(rows.structured_output_cursor, &domain)
                 .map_err(|_| LowerError::contract("structured B.1c output map overflow", span))?;
@@ -484,6 +508,71 @@ fn lower_structured_discrete_value_owner<'dae>(
             .structured_output_cursor
             .checked_add(point_count)
             .ok_or_else(|| LowerError::contract("structured B.1c row count overflow", span))?;
+    }
+    Ok(())
+}
+
+/// The start of the reason a structured B.1c body that is no one affine program is refused with.
+const NON_AFFINE_BODY: &str = "structured B.1c body does not have one proven affine scalar program";
+
+/// One unclocked structured B.1c value lowered as scalar rows, a point each.
+struct StructuredScalarRows<'scope, 'dae> {
+    domain_id: dae::DomainId<'dae>,
+    domain: &'scope rumoca_core::StructuredIndexDomain,
+    scalar_view: rumoca_core::ComprehensionScalarView,
+    target: u32,
+    variable: dae::VariableId<'dae>,
+    value: dae::ExprId<'dae>,
+    span: Span,
+}
+
+/// An unclocked structured B.1c value whose points are no one affine program (their
+/// constants not a stride apart, `y = {true, false, true}`): each point's program a scalar
+/// row of its own, at the target scalar the map would have written, as the scalar path
+/// lowers an array binding.
+fn lower_structured_value_as_scalar_rows<'dae>(
+    view: dae::DaeView<'dae>,
+    layout: &EventCompilationContext<'_, 'dae>,
+    rows: &mut DiscreteRows<'dae>,
+    input: StructuredScalarRows<'_, 'dae>,
+) -> Result<(), LowerError> {
+    let span = input.span;
+    let invalid = |error: rumoca_core::StructuredIndexDomainError| {
+        LowerError::contract(format!("structured B.1c domain is invalid: {error}"), span)
+    };
+    let points = input.domain.index_tuples().map_err(invalid)?;
+    let extents = input
+        .domain
+        .extents()
+        .map_err(invalid)?
+        .into_iter()
+        .map(|extent| {
+            u32::try_from(extent)
+                .map_err(|_| LowerError::contract("structured B.1c extent overflow", span))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let pre_mode = expression_pre_mode(view, input.value, false);
+    for (point, values) in points.iter().enumerate() {
+        let scalar = input
+            .scalar_view
+            .body_scalar(point, &extents)
+            .ok_or_else(|| LowerError::contract("structured B.1c scalar view overflow", span))?;
+        let program = layout
+            .discrete_scalar_compiler(view, Some((input.domain_id, values)))
+            .program(input.value, scalar)?;
+        let target = variable_scalar_slot(layout, input.target, point, span)?;
+        rows.claim_scalar_event_owner(input.variable, target, span)?;
+        if pre_mode == solve::DiscreteEventPreMode::FollowCurrent {
+            rows.push_root_refresh_candidate(program.clone(), span, target);
+        }
+        rows.push(
+            program,
+            span,
+            target,
+            solve::DiscreteRowRole::Equation,
+            pre_mode,
+            None,
+        );
     }
     Ok(())
 }
@@ -887,10 +976,7 @@ fn non_affine_structured_operation(
 }
 
 fn non_affine_structured_program(span: Span) -> LowerError {
-    LowerError::non_computable(
-        "structured B.1c body does not have one proven affine scalar program",
-        span,
-    )
+    LowerError::non_computable(NON_AFFINE_BODY, span)
 }
 
 fn lower_conditional_discrete_value_owner<'dae>(

@@ -293,8 +293,28 @@ fn structured_selected_indices_row_major_projection_keeps_lazy_faults() {
     ));
 }
 
+/// Columns 1, 2, 2 are no one affine program, however two of its points agree: the family
+/// is never admitted as a Map. It lowers as a scalar row an element, each reading its column.
 #[test]
 fn structured_selected_indices_two_point_agreement_cannot_admit_a_non_affine_family() {
-    let error = lower_solve_problem(&projected_model(Projection::RepeatedColumn)).unwrap_err();
-    assert!(matches!(error, LowerError::NonComputable { reason, .. } if reason.contains("affine")));
+    let problem = lower_solve_problem(&projected_model(Projection::RepeatedColumn))
+        .expect("a non-affine family lowers a scalar row an element");
+    problem.validate_shape_contract().unwrap();
+    assert!(problem.discrete.structured_rhs.nodes.is_empty());
+    assert_eq!(problem.discrete.update_targets.len(), 3);
+    let evaluate = |choose, row| {
+        let mut output = vec![f64::NAN; 3];
+        rumoca_eval_solve::eval_scalar_program_block(
+            &problem.discrete.rhs,
+            &[],
+            &parameters(&problem, choose, row),
+            0.0,
+            None,
+            &mut output,
+        )
+        .map(|()| output)
+    };
+    assert_eq!(evaluate(true, 1.0).unwrap(), [0.0, 1.0, 1.0]);
+    assert_eq!(evaluate(true, 2.0).unwrap(), [1.0, 0.0, 0.0]);
+    assert_eq!(evaluate(false, 1.0).unwrap(), [0.0; 3]);
 }
