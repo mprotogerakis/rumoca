@@ -475,6 +475,18 @@ pub(super) struct ScalarCompiler<'layout, 'dae> {
 }
 
 impl<'layout, 'dae> ScalarCompiler<'layout, 'dae> {
+    /// The values of the domains its point's domain is nested in, active beside it (a structured
+    /// root family's relation in a comprehension inside another reads the outer binder).
+    pub(in crate::lower) fn with_enclosing_points(
+        mut self,
+        enclosing: Vec<(dae::DomainId<'dae>, Vec<i64>)>,
+    ) -> Self {
+        let own = std::mem::take(&mut self.domain_points);
+        self.domain_points = enclosing;
+        self.domain_points.extend(own);
+        self
+    }
+
     pub(super) fn new(
         view: dae::DaeView<'dae>,
         layout: &'layout LoweredLayout<'dae>,

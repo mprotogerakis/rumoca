@@ -97,37 +97,36 @@ fn lower_structured_roots<'dae>(
                 root.provenance().span(),
             ));
         }
-        let domain = view
-            .domain(root.domain())
-            .expect("checked structured-root domain resolves")
-            .structured();
-        let points = domain.index_tuples().map_err(|error| {
-            LowerError::contract(
-                format!("structured root domain is invalid: {error}"),
-                root.provenance().span(),
-            )
-        })?;
+        let span = root.provenance().span();
+        // (its own domain's points, and with each the enclosing domains' it is nested in: a
+        // relation in a comprehension inside another reads the outer binder too)
+        let points = crate::layout::structured_root_points(view, root.domain(), span)?;
         let memory = layout.buffered_quotients.entries().iter().find(|memory| {
             memory.domain == Some(root.domain()) && memory.root_index == zero_domains.len()
         });
-        for point in points {
+        for mut enclosing in points {
             let row = zero_domains.len();
-            let program = if let Some(&memory) = memory {
-                layout.scalar_compiler(view, None).quotient_root_program(
+            let (_, point) = enclosing
+                .pop()
+                .expect("a structured root point has its own domain's values");
+            let program = match memory {
+                Some(_) if !enclosing.is_empty() => {
+                    return Err(LowerError::non_computable(
+                        "a buffered quotient in a structured root nested in another domain",
+                        span,
+                    ));
+                }
+                Some(&memory) => layout.scalar_compiler(view, None).quotient_root_program(
                     memory,
                     &point,
                     root.expression(),
                     root.activation_guard(),
-                    root.provenance().span(),
-                )?
-            } else {
-                layout
+                    span,
+                )?,
+                None => layout
                     .scalar_compiler(view, Some((root.domain(), &point)))
-                    .root_expression_program(
-                        root.expression(),
-                        root.activation_guard(),
-                        root.provenance().span(),
-                    )?
+                    .with_enclosing_points(enclosing)
+                    .root_expression_program(root.expression(), root.activation_guard(), span)?,
             };
             rows.push(program, root.provenance().span(), row);
             zero_domains.push(root_zero_domain(view, root.expression()));

@@ -98,6 +98,46 @@ pub fn build_var_layout(dae: &dae::Dae) -> Result<solve::VarLayout, LowerError> 
     dae.inspect(|view| lower_layout(view).map(|layout| layout.layout))
 }
 
+/// The points a structured root family is monitored at, each with its domains' values, the
+/// outermost first: its own domain's, and where that domain is nested in others (a relation
+/// in a comprehension inside another, `sum(sum(if x[i] <= x[j] then 1 else 0 for j) for i)`),
+/// every point of theirs with each, since its expression reads their binders too.
+pub(crate) fn structured_root_points<'dae>(
+    view: dae::DaeView<'dae>,
+    domain: dae::DomainId<'dae>,
+    span: rumoca_core::Span,
+) -> Result<Vec<Vec<(dae::DomainId<'dae>, Vec<i64>)>>, LowerError> {
+    let mut chain = vec![domain];
+    while let Some(parent) = view
+        .domain(*chain.last().expect("a chain starts with the root's domain"))
+        .and_then(|d| d.parent())
+    {
+        chain.push(parent);
+    }
+    let mut points: Vec<Vec<(dae::DomainId<'dae>, Vec<i64>)>> = vec![Vec::new()];
+    for &d in chain.iter().rev() {
+        let tuples = view
+            .domain(d)
+            .ok_or_else(|| LowerError::contract("structured root domain does not resolve", span))?
+            .structured()
+            .index_tuples()
+            .map_err(|error| {
+                LowerError::contract(format!("structured root domain is invalid: {error}"), span)
+            })?;
+        points = points
+            .into_iter()
+            .flat_map(|outer| {
+                tuples.iter().map(move |tuple| {
+                    let mut point = outer.clone();
+                    point.push((d, tuple.clone()));
+                    point
+                })
+            })
+            .collect();
+    }
+    Ok(points)
+}
+
 pub(crate) fn lower_layout<'dae>(
     view: dae::DaeView<'dae>,
 ) -> Result<LoweredLayout<'dae>, LowerError> {

@@ -180,12 +180,9 @@ fn structured_root_ordinals(
     let mut structured_roots = vec![0; view.structured_root_count()];
     for (id, root) in view.structured_roots() {
         structured_roots[id.index() as usize] = root_end;
-        let count = view
-            .domain(root.domain())
-            .expect("checked root domain")
-            .structured()
-            .scalar_count()
-            .map_err(|error| LowerError::contract(error.to_string(), root.provenance().span()))?;
+        // (as many as its family is monitored at, its enclosing domains' points too)
+        let count =
+            super::structured_root_points(view, root.domain(), root.provenance().span())?.len();
         root_end = root_end.checked_add(count).ok_or_else(|| {
             LowerError::contract("structured root ordinal overflow", root.provenance().span())
         })?;
