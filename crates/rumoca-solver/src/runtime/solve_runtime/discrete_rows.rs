@@ -1340,18 +1340,23 @@ impl ScalarExecutionView<'_> {
         project_algebraics: &mut ProjectAlgebraics<'_>,
     ) -> Result<bool, RuntimeSolveError> {
         match step {
-            solve::SettleStep::DiscreteOwners => self.apply_discrete_rows_for_pre_snapshot(
-                snapshot,
-                input.y,
-                input.p,
-                input.t,
-                input.tol,
-                DiscreteRowEvalScope {
-                    skip_solver_or_time_rows: false,
-                    observation_only: false,
-                    initialization_equations_only: false,
-                },
-            ),
+            solve::SettleStep::DiscreteOwners => {
+                let settled =
+                    self.settle_ordinary_discrete_rows(snapshot, input.y, input.p, input.t)?;
+                let applied = self.apply_discrete_rows_for_pre_snapshot(
+                    snapshot,
+                    input.y,
+                    input.p,
+                    input.t,
+                    input.tol,
+                    DiscreteRowEvalScope {
+                        skip_solver_or_time_rows: false,
+                        observation_only: false,
+                        initialization_equations_only: false,
+                    },
+                )?;
+                Ok(settled | applied)
+            }
             solve::SettleStep::RuntimeAssignments => self.apply_runtime_assignments_until_stable(
                 input.y,
                 input.p,
@@ -1385,6 +1390,67 @@ impl ScalarExecutionView<'_> {
                 initialization_equations_only: true,
             },
         )
+    }
+
+    /// Settle the ordinary discrete definitions (B.1c equations) among
+    /// themselves, every guarded owner (a `when`'s body), event action and
+    /// condition memory left out, before a pass evaluates the owners. A pass evaluates each row from one snapshot, so a definition
+    /// reads the iterate before its own: `run = r < d` read `r` before its
+    /// relation row (`r = if d > 100 then 0 else 2`) set it, and a `when run`
+    /// took an activation from a `run` no settled point of the model has,
+    /// ran its body, and held what it wrote (its fallback is the target's
+    /// current value) once `run` settled false. Settled first, the owners read
+    /// the definitions' fixed point under this pass's `pre`, as MLS §8.6
+    /// solves an instant's equations together. A row that faults keeps its
+    /// value here; the full pass that follows reports it.
+    fn settle_ordinary_discrete_rows(
+        &self,
+        snapshot: &DiscretePreSnapshot<'_>,
+        y: &mut [f64],
+        p: &mut [f64],
+        t: f64,
+    ) -> Result<bool, RuntimeSolveError> {
+        // (the B.1c equations alone: no event action, no condition memory, no
+        // pulse a tick writes once in its pass)
+        let scope = DiscreteRowEvalScope {
+            skip_solver_or_time_rows: false,
+            observation_only: false,
+            initialization_equations_only: true,
+        };
+        let mut changed_any = false;
+        for _ in 0..self.event_schedule().fixed_point_cap() {
+            let mut row_values = Vec::new();
+            {
+                let input = DiscreteSnapshotEvalInput {
+                    snapshot,
+                    eval_y: &*y,
+                    eval_p: &*p,
+                    t,
+                    scope,
+                };
+                let mut eval_p_cache = EventEvalParamCache::default();
+                self.collect_scalar_discrete_row_values(input, &mut eval_p_cache, &mut row_values)?;
+                // (and the structured ones, a for-equation's rows kept as one)
+                self.collect_structured_discrete_row_values(
+                    input,
+                    &mut eval_p_cache,
+                    &mut row_values,
+                )?;
+            }
+            self.override_relation_memory_row_values(
+                snapshot.root_relation_overrides,
+                &mut row_values,
+            );
+            let mut changed = false;
+            for (target, value) in row_values {
+                changed |= solve_eval::apply_scalar_slot_value_exact(target, value, y, p)?;
+            }
+            if !changed {
+                return Ok(changed_any);
+            }
+            changed_any = true;
+        }
+        Ok(changed_any)
     }
 
     fn apply_discrete_rows_for_pre_snapshot(
