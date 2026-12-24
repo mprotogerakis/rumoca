@@ -7,6 +7,8 @@
 //! that rewrites the source arguments re-derives the rest instead of keeping
 //! several copies in step.
 
+use std::sync::Arc;
+
 use crate::{Component, ComponentReference, Expression};
 
 /// Why a modifier argument cannot be applied to its component. It carries the
@@ -65,13 +67,16 @@ impl Component {
         };
         if let Some(target) = nested_target {
             let param_name = target.to_string();
-            if self.modifications.contains_key(&param_name) {
-                return Err(Box::new(ModificationDeriveError::Duplicate {
-                    name: param_name,
-                    target: target.clone(),
-                }));
-            }
-            self.modifications.insert(param_name.clone(), arg.clone());
+            let merged = match self.modifications.get(&param_name) {
+                Some(existing) => merged_modification(existing, arg).ok_or_else(|| {
+                    Box::new(ModificationDeriveError::Duplicate {
+                        name: param_name.clone(),
+                        target: target.clone(),
+                    })
+                })?,
+                None => arg.clone(),
+            };
+            self.modifications.insert(param_name.clone(), merged);
             if has_each {
                 self.each_modifications.insert(param_name.clone());
             }
@@ -117,14 +122,16 @@ impl Component {
         has_final: bool,
         target: &ComponentReference,
     ) -> DeriveResult<()> {
-        if self.modifications.contains_key(param_name) {
-            return Err(Box::new(ModificationDeriveError::Duplicate {
-                name: param_name.to_string(),
-                target: target.clone(),
-            }));
-        }
-        self.modifications
-            .insert(param_name.to_string(), rhs.clone());
+        let merged = match self.modifications.get(param_name) {
+            Some(existing) => merged_modification(existing, rhs).ok_or_else(|| {
+                Box::new(ModificationDeriveError::Duplicate {
+                    name: param_name.to_string(),
+                    target: target.clone(),
+                })
+            })?,
+            None => rhs.clone(),
+        };
+        self.modifications.insert(param_name.to_string(), merged);
         if has_each {
             self.each_modifications.insert(param_name.to_string());
         }
@@ -133,6 +140,101 @@ impl Component {
         }
         Ok(())
     }
+}
+
+/// A second modifier argument for an element merged with the first one stored for it. MLS 3.7
+/// §7.2.4 forbids two arguments that designate the same primitive attribute of an element, not
+/// two for the element: `x(each start = true), x = {…}` is `x(each start = true) = {…}`, in
+/// either order, and two class modifications of distinct attributes are one. `None`: both give
+/// the element a value, or both modify one attribute, a duplicate.
+fn merged_modification(existing: &Expression, new: &Expression) -> Option<Expression> {
+    // (the class modification and the value of an argument: `x(…)`, `x(…) = e`, `e`)
+    fn split(e: &Expression) -> (Option<&Expression>, Option<&Expression>) {
+        match e {
+            Expression::ClassModification { .. } => (Some(e), None),
+            Expression::Binary {
+                op: rumoca_core::OpBinary::Assign,
+                lhs,
+                rhs,
+                ..
+            } if matches!(**lhs, Expression::ClassModification { .. }) => (Some(lhs), Some(rhs)),
+            _ => (None, Some(e)),
+        }
+    }
+    // (the attribute an argument of a class modification designates)
+    fn attribute(e: &Expression) -> Option<String> {
+        match e {
+            Expression::Modification { target, .. }
+            | Expression::ClassModification { target, .. } => Some(target.to_string()),
+            Expression::Binary {
+                op: rumoca_core::OpBinary::Assign,
+                lhs,
+                ..
+            } => attribute(lhs),
+            _ => None,
+        }
+    }
+    let ((class_a, value_a), (class_b, value_b)) = (split(existing), split(new));
+    if value_a.is_some() && value_b.is_some() {
+        return None;
+    }
+    let class = match (class_a, class_b) {
+        (
+            Some(Expression::ClassModification {
+                target,
+                modifications,
+                each_flags,
+                final_flags,
+                redeclare_flags,
+                span,
+            }),
+            Some(Expression::ClassModification {
+                modifications: more,
+                each_flags: more_each,
+                final_flags: more_final,
+                redeclare_flags: more_redeclare,
+                ..
+            }),
+        ) => {
+            let named: Vec<String> = modifications.iter().filter_map(attribute).collect();
+            if more
+                .iter()
+                .filter_map(attribute)
+                .any(|n| named.contains(&n))
+            {
+                return None;
+            }
+            // (each flag list as long as its modifications, then the second's after it)
+            let joined = |a: &Vec<bool>, b: &Vec<bool>| {
+                let mut flags = a.clone();
+                flags.resize(modifications.len(), false);
+                let mut tail = b.clone();
+                tail.resize(more.len(), false);
+                flags.extend(tail);
+                flags
+            };
+            Some(Expression::ClassModification {
+                target: target.clone(),
+                modifications: modifications.iter().chain(more).cloned().collect(),
+                each_flags: joined(each_flags, more_each),
+                final_flags: joined(final_flags, more_final),
+                redeclare_flags: joined(redeclare_flags, more_redeclare),
+                span: *span,
+            })
+        }
+        (a, b) => a.or(b).cloned(),
+    };
+    Some(match (class, value_a.or(value_b)) {
+        (Some(class), Some(value)) => Expression::Binary {
+            op: rumoca_core::OpBinary::Assign,
+            span: class.span(),
+            lhs: Arc::new(class),
+            rhs: Arc::new(value.clone()),
+        },
+        (Some(class), None) => class,
+        (None, Some(value)) => value.clone(),
+        (None, None) => return None,
+    })
 }
 
 /// MLS §7.3: a redeclaration's subscripts declare the replacement's
