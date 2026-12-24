@@ -1445,12 +1445,42 @@ impl ScalarExecutionView<'_> {
             for (target, value) in row_values {
                 changed |= solve_eval::apply_scalar_slot_value_exact(target, value, y, p)?;
             }
+            // (and the relations the rows read: one a settled row made
+            // reachable, `… or hours[3] <= hours[1]` once its other side is
+            // false, read at its value, not where it was left while it was not)
+            changed |=
+                self.refresh_pre_settle_relations(t, y, p, snapshot.root_relation_overrides)?;
             if !changed {
                 return Ok(changed_any);
             }
             changed_any = true;
         }
         Ok(changed_any)
+    }
+
+    /// The relation memory refreshed from the coordinate the ordinary rows
+    /// settled, its overrides kept: a relation an earlier iterate could not
+    /// reach (the other side of an `or` true) is evaluated once a row makes it
+    /// reachable, before an owner reads it.
+    fn refresh_pre_settle_relations(
+        &self,
+        t: f64,
+        y: &[f64],
+        p: &mut [f64],
+        root_relation_overrides: &[(usize, f64)],
+    ) -> Result<bool, RuntimeSolveError> {
+        if self
+            .model
+            .problem
+            .events
+            .root_relation_memory_targets
+            .iter()
+            .all(Option::is_none)
+        {
+            return Ok(false);
+        }
+        let roots = self.eval_root_conditions_from_solver_y(t, y, p)?;
+        self.update_root_relation_memory_from_values(&roots, p, root_relation_overrides)
     }
 
     fn apply_discrete_rows_for_pre_snapshot(

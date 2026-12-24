@@ -3,7 +3,10 @@
 //! nor at the time event where `d` changes; its condition read with `r` at its start value 0
 //! (`run = 0 < 1`) is no edge of the model's. The same for a for-equation's rows and inputs: a
 //! duty and standby selection, `run[i] = ok[i] and rank[i] < demand`, runs unit 1 at no settled
-//! point (its hours are the most), so `when run[1]` must never fire.
+//! point (its hours are the most), so `when run[1]` must never fire; and a relation behind an `or`
+//! whose other side settles false at an event (`… or hours[3] <= hours[1]` once unit 3 runs) is
+//! read at its value there, not where it was left while it could not be reached, so
+//! `when not fewest` must never fire.
 
 use rumoca_compile::compile::{Session, SessionConfig};
 use rumoca_sim::{SimOptions, SimSolverMode, SimulationSession};
@@ -78,6 +81,8 @@ model DutyStandby
   Boolean run[3];
   discrete Real first(start = -1, fixed = true);
   discrete Real third(start = -1, fixed = true);
+  Boolean fewest = not (run[3] and ok[1] and not run[1]) or hours[3] <= hours[1];
+  discrete Real broken(start = -1, fixed = true);
 equation
   for i in 1:3 loop
     rank[i] = sum(if ok[j] and (hours[j] < hours[i] or hours[j] == hours[i] and j < i) then 1 else 0 for j in 1:3);
@@ -88,6 +93,9 @@ equation
   end when;
   when run[3] then
     third = time;
+  end when;
+  when not fewest then
+    broken = time;
   end when;
 end DutyStandby;
 "#;
@@ -118,6 +126,11 @@ fn a_when_reads_a_for_equations_rows_settled() {
         assert!(
             (value(&s, "third") - 120.0).abs() < 1e-9,
             "{solver_mode:?}: unit 3 starts with the second demand"
+        );
+        assert_eq!(
+            value(&s, "broken"),
+            -1.0,
+            "{solver_mode:?}: the running units have the fewest hours throughout"
         );
     }
 }
